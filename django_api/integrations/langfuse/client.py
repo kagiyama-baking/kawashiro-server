@@ -74,7 +74,7 @@ def langfuse_session(session_id: str | None) -> Iterator[None]:
     """中で実行する処理のトレースと配下の観測に、Langfuse のセッション ID を伝播する.
 
     Langfuse の Sessions (https://langfuse.com/docs/observability/features/sessions)
-    で、同じセッションのトレースをまとめて表示するためのもの。SDK 4 系では属性の
+    で、同じセッションのトレースをまとめて表示するためのもの。SDK 4 系以降は属性の
     伝播が with 文（`propagate_attributes`）になったので、本処理をこの中で実行する。
     伝播は、入った時点の現在のスパン（`@observe` の関数の中ならそのスパン）と、
     中で始まるスパンに付く。
