@@ -193,8 +193,8 @@ class AgentSkill(models.Model):
     全エージェントで共有する（Companion 設定が使うスキルを `CompanionConfig.skills` で、
     Talk 設定が選べるシーンを `TalkSetting.skills` で選ぶ）。Companion では名前と説明が
     モデルに見せる一覧になり、Talk では説明がフロントの選択肢になる。本文はそのスキルを
-    使うときだけ、スキル名と同じ名前の Langfuse の text プロンプトを `label` で取る
-    （フォールバックはない）。
+    使うときだけ、スキル名と同じ名前の Langfuse のスキル（Skills）の SKILL.md を `label` で
+    取る（フォールバックはない）。
     """
 
     name = models.CharField(
@@ -214,8 +214,8 @@ class AgentSkill(models.Model):
         # help_text は管理画面で HTML として出るので、山かっこを書かない
         help_text=(
             "英小文字・数字・ハイフン（例: good-morning）、64 字以内。"
-            "先頭・末尾・連続のハイフンは使えない。名前は、本文を読む Langfuse の text "
-            "プロンプトの名前そのもの（版はラベルで選ぶ）なので、名前を変えると本文を読む先も"
+            "先頭・末尾・連続のハイフンは使えない。名前は、本文（SKILL.md）を読む Langfuse の"
+            "スキルの名前そのもの（版はラベルで選ぶ）なので、名前を変えると本文を読む先も"
             "変わる"
         ),
     )
@@ -231,7 +231,7 @@ class AgentSkill(models.Model):
         "ラベル",
         max_length=50,
         default="production",
-        help_text="本文を取る Langfuse のプロンプトのラベル（staging / production）",
+        help_text="本文を取る Langfuse のスキルのラベル（staging / production）",
     )
     is_enabled = models.BooleanField(
         "有効",

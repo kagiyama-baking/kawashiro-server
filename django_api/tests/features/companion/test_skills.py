@@ -1,7 +1,7 @@
 """スキル（AgentSkill を実行ごとの遅延 capability にする）のテスト.
 
-Langfuse は代役（`langfuse_prompts`。conftest）にし、スキルの本文は (プロンプト名, ラベル) で
-入れたものを返させる（`fetch_text_prompt` は本物のまま通し、呼び出しだけを記録する）。
+Langfuse は代役（`langfuse_skills`。conftest）にし、スキルの本文は (スキル名, ラベル) で
+入れたものを返させる（`fetch_skill` は本物のまま通し、呼び出しだけを記録する）。
 モデルは台本（`ScriptedLLM`）で差し替え、本番のプロファイルで `run_agent_sync` を通す。
 天気の地域は空にするので、ツールも外へ出ない。
 """
@@ -28,7 +28,7 @@ from features.companion.skills import (
     loaded_skill,
     skill_instructions,
 )
-from integrations.langfuse.client import fetch_text_prompt
+from integrations.langfuse.client import fetch_skill
 from integrations.langfuse.exceptions import (
     PromptUnavailableError,
 )
@@ -47,8 +47,8 @@ SYSTEM_PROMPT = "システムプロンプト"
 MORNING_BODY = "天気と今日の予定に触れて、朝のあいさつをする"
 NIGHT_BODY = "明日の天気に触れて、おやすみのあいさつをする"
 # スキルの本文を置く Langfuse のプロンプト名（スキル名そのもの）
-MORNING_PROMPT = "good-morning"
-NIGHT_PROMPT = "good-night"
+MORNING_SKILL = "good-morning"
+NIGHT_SKILL = "good-night"
 EMPTY_TEXTS = ["", " \n\t "]
 
 
@@ -93,22 +93,22 @@ def _sent(request: RecordedRequest) -> str:
 
 @pytest.fixture
 def fetches():
-    """スキルの本文の取得を（プロンプト名, ラベル, 取得したスレッド）の順で記録する."""
+    """スキルの本文の取得を（スキル名, ラベル, 取得したスレッド）の順で記録する."""
     calls: list[tuple[str, str, int]] = []
 
     def record(name, *, label):
         calls.append((name, label, threading.get_ident()))
-        return fetch_text_prompt(name, label=label)
+        return fetch_skill(name, label=label)
 
-    with patch("integrations.llm.skills.fetch_text_prompt", side_effect=record):
+    with patch("integrations.llm.skills.fetch_skill", side_effect=record):
         yield calls
 
 
 @pytest.fixture
-def skills(langfuse_prompts):
+def skills(langfuse_skills):
     """名前順と逆に並べたスキル 2 件（おやすみ → おはよう。本文は staging に置く）."""
-    langfuse_prompts[(NIGHT_PROMPT, "staging")] = NIGHT_BODY
-    langfuse_prompts[(MORNING_PROMPT, "staging")] = MORNING_BODY
+    langfuse_skills[(NIGHT_SKILL, "staging")] = NIGHT_BODY
+    langfuse_skills[(MORNING_SKILL, "staging")] = MORNING_BODY
     return [
         AgentSkillFactory.build(
             name="good-night", description="夜のあいさつ（「おやすみ」など）"
@@ -131,11 +131,9 @@ def morning_run(skills):
 class TestSkillInstructions:
     """skill_instructions（スキルを指定したときに、本文を実行の指示に足す節にする）."""
 
-    def test_skill_instructions_puts_stripped_body_under_heading(
-        self, langfuse_prompts
-    ):
+    def test_skill_instructions_puts_stripped_body_under_heading(self, langfuse_skills):
         """見出しの下に、前後の空白を除いた本文を置く."""
-        langfuse_prompts[(NIGHT_PROMPT, "staging")] = f"\n  {NIGHT_BODY}\n"
+        langfuse_skills[(NIGHT_SKILL, "staging")] = f"\n  {NIGHT_BODY}\n"
 
         heading, blank, body = skill_instructions(
             AgentSkillFactory.build(name="good-night")
@@ -147,15 +145,15 @@ class TestSkillInstructions:
 
     @pytest.mark.parametrize("body", EMPTY_TEXTS)
     def test_skill_instructions_with_empty_body_raises_error_with_prompt_name(
-        self, langfuse_prompts, body
+        self, langfuse_skills, body
     ):
         """本文が空なら、プロンプト名を持つ PromptUnavailableError を送出する."""
-        langfuse_prompts[(NIGHT_PROMPT, "staging")] = body
+        langfuse_skills[(NIGHT_SKILL, "staging")] = body
 
         with pytest.raises(PromptUnavailableError) as exc_info:
             skill_instructions(AgentSkillFactory.build(name="good-night"))
 
-        assert exc_info.value.prompt_name == NIGHT_PROMPT
+        assert exc_info.value.prompt_name == NIGHT_SKILL
 
 
 @pytest.mark.unit
@@ -229,7 +227,7 @@ class TestBuildSkillCapabilities:
         assert len(after_load) == 3
         assert all(_has_in_system(request, MORNING_BODY) for request in after_load)
         assert [(name, label) for name, label, _ in fetches] == [
-            (MORNING_PROMPT, "staging")
+            (MORNING_SKILL, "staging")
         ]
 
     def test_skill_capabilities_fetch_body_on_calling_thread(self, skills, fetches):
@@ -250,14 +248,14 @@ class TestBuildSkillCapabilities:
         "body", [*EMPTY_TEXTS, None], ids=["empty", "whitespace", "unregistered"]
     )
     def test_skill_capabilities_with_unavailable_body_raise_prompt_unavailable_error(
-        self, langfuse_prompts, body
+        self, langfuse_skills, body
     ):
         """本文が空か取れなければ PromptUnavailableError をそのまま送出し、読めた体で続けない.
 
         LLM の失敗（`translate_llm_errors` の LLMClientError）に変えず、ExceptionGroup にも包まない。
         """
         if body is not None:
-            langfuse_prompts[(MORNING_PROMPT, "staging")] = body
+            langfuse_skills[(MORNING_SKILL, "staging")] = body
         llm = _scripted(load_capability("good-morning"), "おはよう！")
 
         with pytest.raises(PromptUnavailableError) as exc_info:
@@ -268,7 +266,7 @@ class TestBuildSkillCapabilities:
                 ),
             )
 
-        assert exc_info.value.prompt_name == MORNING_PROMPT
+        assert exc_info.value.prompt_name == MORNING_SKILL
         assert len(llm.requests) == 1
 
     def test_loaded_skill_with_skill_capabilities_returns_loaded_skill_name(

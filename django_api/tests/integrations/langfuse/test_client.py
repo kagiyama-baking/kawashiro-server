@@ -6,8 +6,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from integrations.langfuse.client import fetch_text_prompt, langfuse_session
-from integrations.langfuse.exceptions import LangfusePromptError
+from integrations.langfuse.client import (
+    SKILL_CACHE_TTL_SECONDS,
+    LangfuseSkill,
+    fetch_skill,
+    fetch_text_prompt,
+    langfuse_session,
+)
+from integrations.langfuse.exceptions import LangfusePromptError, LangfuseSkillError
+from tests.fixtures.langfuse import FAKE_SKILL_DESCRIPTION, skill_version
 
 CLIENT_LOGGER = "integrations.langfuse.client"
 SESSION_ID = "companion/2026-11-07"
@@ -308,3 +315,180 @@ class TestLangfuseSession:
 
         body.assert_called_once_with()
         assert _client_warnings(caplog) == []
+
+
+SKILL_BODY = "天気と今日の予定に触れて、朝のあいさつをする"
+
+
+@pytest.fixture
+def clock():
+    """`fetch_skill` が読む時計（秒）を止め、テストから進められるようにする."""
+    with patch("integrations.langfuse.client.time.monotonic", return_value=1000.0) as m:
+        yield m
+
+
+@pytest.mark.unit
+class TestFetchSkill:
+    """fetch_skill のテスト（スキルの SKILL.md を取る。fallback を持たない）."""
+
+    def test_fetch_skill_returns_name_version_description_and_body_without_frontmatter(
+        self, langfuse_skills
+    ):
+        """スキルのラベルの版を取り、SKILL.md の frontmatter を除いた本文を返す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        langfuse_skills[("good-morning", "production")] = "production の本文"
+
+        assert fetch_skill("good-morning", label="staging") == LangfuseSkill(
+            name="good-morning",
+            version=1,
+            description=FAKE_SKILL_DESCRIPTION,
+            body=SKILL_BODY,
+        )
+
+    @patch("langfuse.get_client")
+    def test_fetch_skill_asks_sdk_for_labeled_version_with_content(
+        self, mock_get_client
+    ):
+        """SDK には名前とラベルを渡し、ファイルの本文も含めさせる."""
+        get = mock_get_client.return_value.api.skills.get
+        get.return_value = skill_version("good-morning", {"SKILL.md": SKILL_BODY})
+
+        fetch_skill("good-morning", label="staging")
+
+        get.assert_called_once_with(
+            "good-morning", label="staging", include_content=True
+        )
+
+    @pytest.mark.parametrize(
+        ("skill_md", "body"),
+        [
+            pytest.param(SKILL_BODY, SKILL_BODY, id="frontmatter なし"),
+            pytest.param(
+                f"---\nname: good-morning\n---\n\n手順\n\n---\n\n{SKILL_BODY}\n",
+                f"手順\n\n---\n\n{SKILL_BODY}",
+                id="本文の区切り線は残す",
+            ),
+            pytest.param(
+                f"---\r\nname: good-morning\r\n---\r\n{SKILL_BODY}",
+                SKILL_BODY,
+                id="CRLF",
+            ),
+            pytest.param(f"---\n---\n{SKILL_BODY}", SKILL_BODY, id="空の frontmatter"),
+            pytest.param("---\nname: good-morning\n---", "", id="frontmatter だけ"),
+        ],
+    )
+    def test_fetch_skill_removes_only_leading_frontmatter(
+        self, langfuse_skills, skill_md, body
+    ):
+        """先頭の frontmatter だけを除き、本文は前後の空白を除いて返す."""
+        langfuse_skills[("good-morning", "staging")] = skill_md
+
+        assert fetch_skill("good-morning", label="staging").body == body
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            pytest.param({"references/notes.md": "付属"}, id="SKILL.md がない"),
+            pytest.param({"SKILL.md": None}, id="SKILL.md の本文がない"),
+        ],
+    )
+    @patch("langfuse.get_client")
+    def test_fetch_skill_without_skill_md_content_raises_skill_error(
+        self, mock_get_client, files
+    ):
+        """SKILL.md の本文が返らなければ LangfuseSkillError."""
+        get = mock_get_client.return_value.api.skills.get
+        get.return_value = skill_version("good-morning", files)
+
+        with pytest.raises(LangfuseSkillError, match="good-morning.*staging"):
+            fetch_skill("good-morning", label="staging")
+
+    def test_fetch_skill_without_version_for_label_raises_skill_error_with_cause(
+        self, langfuse_skills, caplog
+    ):
+        """そのラベルの版がなければ LangfuseSkillError（元の例外を原因に持ち、warning を出す）."""
+        from langfuse.api import NotFoundError
+
+        langfuse_skills[("good-morning", "production")] = SKILL_BODY
+
+        with (
+            caplog.at_level(logging.WARNING, logger=CLIENT_LOGGER),
+            pytest.raises(LangfuseSkillError, match="good-morning") as exc_info,
+        ):
+            fetch_skill("good-morning", label="staging")
+
+        assert isinstance(exc_info.value.__cause__, NotFoundError)
+        assert "good-morning" in caplog.text
+
+    def test_fetch_skill_when_langfuse_unreachable_raises_skill_error(
+        self, langfuse_unreachable
+    ):
+        """Langfuse に届かなければ LangfuseSkillError（元の例外を原因に持つ）."""
+        with pytest.raises(LangfuseSkillError) as exc_info:
+            fetch_skill("good-morning", label="staging")
+
+        assert isinstance(exc_info.value.__cause__, ConnectionError)
+
+    def test_fetch_skill_within_ttl_returns_cached_skill_without_asking_again(
+        self, langfuse_skills, clock
+    ):
+        """取ってから TTL の間は、Langfuse に聞かずに取ったものを返す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        first = fetch_skill("good-morning", label="staging")
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+        clock.return_value += SKILL_CACHE_TTL_SECONDS - 1
+
+        assert fetch_skill("good-morning", label="staging") is first
+
+    def test_fetch_skill_after_ttl_fetches_again(self, langfuse_skills, clock):
+        """TTL を過ぎたら取り直す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+
+        assert fetch_skill("good-morning", label="staging").body == "新しい本文"
+
+    def test_fetch_skill_caches_each_label_separately(self, langfuse_skills, clock):
+        """キャッシュは名前とラベルの組ごとに持つ."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        langfuse_skills[("good-morning", "production")] = "production の本文"
+        fetch_skill("good-morning", label="staging")
+
+        assert (
+            fetch_skill("good-morning", label="production").body == "production の本文"
+        )
+
+    def test_fetch_skill_after_ttl_when_unreachable_returns_stale_skill_with_warning(
+        self, langfuse_skills, clock, caplog
+    ):
+        """TTL を過ぎて取り直しに失敗したら、warning を出して前に取ったものを返す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        first = fetch_skill("good-morning", label="staging")
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+
+        with (
+            patch("langfuse.get_client", side_effect=ConnectionError("届きません")),
+            caplog.at_level(logging.WARNING, logger=CLIENT_LOGGER),
+        ):
+            assert fetch_skill("good-morning", label="staging") is first
+
+        assert "good-morning" in caplog.text
+
+    def test_fetch_skill_after_ttl_when_version_is_gone_raises_and_forgets_it(
+        self, langfuse_skills, clock
+    ):
+        """TTL を過ぎて版が見つからなくなったら、前に取ったものは返さず、忘れる."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        del langfuse_skills[("good-morning", "staging")]
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+
+        with pytest.raises(LangfuseSkillError):
+            fetch_skill("good-morning", label="staging")
+        # 忘れているので、その後 Langfuse に届かなくなっても前のものは返らない
+        with (
+            patch("langfuse.get_client", side_effect=ConnectionError("届きません")),
+            pytest.raises(LangfuseSkillError),
+        ):
+            fetch_skill("good-morning", label="staging")

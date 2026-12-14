@@ -89,7 +89,7 @@ class TalkSettingFactory(factory.django.DjangoModelFactory):
 
 
 class AgentSkillFactory(factory.django.DjangoModelFactory):
-    """AgentSkill のファクトリ（名前がそのまま本文の Langfuse のプロンプト名。ラベルは staging）."""
+    """AgentSkill のファクトリ（名前がそのまま本文の Langfuse のスキル名。ラベルは staging）."""
 
     class Meta:
         model = "llm_config.AgentSkill"

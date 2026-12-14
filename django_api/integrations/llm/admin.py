@@ -197,7 +197,7 @@ class AgentSkillAdmin(admin.ModelAdmin):
             {
                 "fields": ("name", "description", "is_enabled"),
                 "description": (
-                    "本文は、スキル名と同じ名前の Langfuse の text プロンプトを、"
+                    "本文は、スキル名と同じ名前の Langfuse のスキル（Skills）の SKILL.md を、"
                     "下のラベルで読みます。フォールバックはありません。"
                 ),
             },

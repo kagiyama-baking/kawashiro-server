@@ -3,7 +3,7 @@
 Companion は、全体で 1 つのエージェント設定（共通のシステムプロンプト）と、用途ごとの「スキル」（おはよう・おかえり・おやすみ など）を持つ Django アプリです。実行 API（`POST /companion/run/`）で受け取った発話からエージェントが合うスキルを選び、その手順に従ってセリフを返します（音声合成が有効なら音声も）。
 
 - スキルは admin の「Agent Skills」（`AgentSkill`。全エージェントで共有するモデル。項目は [LLM の README の「Agent Skills」](../../integrations/llm/README.md#agent-skillsagentskill)）に名前・説明・ラベル・有効を登録し、Companion 設定ではその中から使うものを選びます
-- スキルの本文は DB に持たず、スキル名と同じ名前の Langfuse の text プロンプトを、スキルのラベルで直接取ります。フォールバックはありません（下の「スキル」）
+- スキルの本文は DB に持たず、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` を、スキルのラベルで取ります。フォールバックはありません（下の「スキル」）
 - システムプロンプトは DB に持たず、「AI設定 → Prompts」に登録したプロンプト（`Prompt`）の名前とラベルで、Langfuse 上の text プロンプトを取ります。フォールバックはありません（仕組みは [LLM の README の「Prompts」](../../integrations/llm/README.md#promptsprompt)）
 
 ## 構成
@@ -58,7 +58,7 @@ features/companion/
 
 スキルは、全エージェントで共有する Agent Skills（`integrations/llm/models.py` の `AgentSkill`）に登録します。管理画面の「AI ツール設定 → AI設定 → Agent Skills」で登録し、Companion 設定の「スキル」で使うものを選びます（1 つのスキルを複数の設定で選べます）。項目・入力チェック・予約した名前・表名は [LLM の README の「Agent Skills」](../../integrations/llm/README.md#agent-skillsagentskill) を参照してください。
 
-スキル名は、そのまま本文を読む Langfuse の text プロンプトの名前で、capability の id（下の「スキル」）と、実行 API の `skill` に指定する値も兼ねます（下の「API」）。
+スキル名は、そのまま本文を読む Langfuse のスキル（Skills）の名前で、capability の id（下の「スキル」）と、実行 API の `skill` に指定する値も兼ねます（下の「API」）。
 
 ### 旧 CompanionSkill からの移行
 
@@ -85,10 +85,10 @@ features/companion/
 
 - **モデルが最初に見るのは一覧（カタログ）だけです。** system にスキル名と説明が `- good-morning: 朝のあいさつ（「おはよう」など）` の形で並び、組み込みの `load_capability` ツールが足されます。一覧の見出し・囲み（`<context id="capability:deferred_capabilities">`）・後ろの注記は PydanticAI の英語の定型文です。本文はまだ送りません。
 - **モデルが `load_capability`（引数 `id` にスキル名）を呼ぶと、そのスキルの本文が以降のリクエストに入ります。** ツールの結果（読み込んだ旨の英語の定型文だけ）の直後の system（`<context id="capability:<スキル名>">` で囲んだもの）として届き、ユーザーの発話やツールの結果には混ざりません（送る形は `tests/integrations/llm/test_runtime.py` の `TestCapabilitiesContract` で固定）。読み込まなかったスキルの本文は送りません。
-- **本文は読み込まれたときに Langfuse から取り、1 回の実行で 1 回だけ取ります。** `resolve_skill_body(skill)`（`integrations/llm/skills.py`。全エージェント共通）が `fetch_text_prompt(skill.name, label=skill.label)`（`integrations/langfuse/client.py`）で、スキル名と同じ名前のプロンプトをスキルのラベルで取ります。読み込んだ後はリクエストのたびに本文を送りますが、最初に取った本文を使い続けます（実行の途中で本文は変わりません）。取るのは呼び出し元のスレッドです。
-- **本文を取れないか、空ならエラーです（フォールバックはありません）。** Langfuse から取れない（届かない・そのラベルのプロンプトがない・Text 型でない）か、本文が空（空白だけ）なら、`PromptUnavailableError`（`integrations/langfuse/exceptions.py`）で実行ごと止めます（API では 503）。例外はプロンプト名を `prompt_name`、理由を `reason` に持ち、取れなかったときは元の `LangfusePromptError` を `__cause__` に持ちます。読み込めた体で続けたり、そのスキルを飛ばしたりはしません。
-- **Langfuse SDK のプロンプトのキャッシュはそのまま使います（DB のフォールバックではありません）。** キャッシュはプロセス（gunicorn のワーカー）ごとで、プロンプト名とラベルで引きます。期限（既定 60 秒）が切れた後の最初の取得は古い本文を返し、裏で取り直します。そのため Langfuse で本文を直しても、反映されるのは取り直した後の実行からです。一度取れた本文は、その後 Langfuse に届かなくなっても返り続けます（取り直しに失敗しても古い本文のまま）。エラーになるのは、そのプロセスのキャッシュにまだないとき（起動の直後や、初めて使うスキル）と、Langfuse でプロンプトが見つからなくなってキャッシュから外れた後です。キャッシュにないときは SDK がその場で取りに行き、失敗すると 3 回まで試します（1 回の待ちは SDK の既定で 5 秒）。
-- **本文は変数のない text プロンプトです。** `{{...}}` は展開せず、そのまま届きます。日時・天気・予定のデータは本文に埋め込めないので、下の「ツール」を呼ぶよう本文に書きます（ツール名は表の名前のとおりに書く）。
+- **本文は読み込まれたときに Langfuse から取り、1 回の実行で 1 回だけ取ります。** `resolve_skill_body(skill)`（`integrations/llm/skills.py`。全エージェント共通）が `fetch_skill(skill.name, label=skill.label)`（`integrations/langfuse/client.py`）で、スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取り、`SKILL.md` の本文（先頭の frontmatter を除いたもの）を使います。付属ファイル（`SKILL.md` 以外）は読みません。読み込んだ後はリクエストのたびに本文を送りますが、最初に取った本文を使い続けます（実行の途中で本文は変わりません）。取るのは呼び出し元のスレッドです。
+- **本文を取れないか、空ならエラーです（フォールバックはありません）。** Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、本文が空（空白だけ）なら、`PromptUnavailableError`（`integrations/langfuse/exceptions.py`）で実行ごと止めます（API では 503）。例外はスキル名を `prompt_name`、理由を `reason` に持ち、取れなかったときは元の `LangfuseSkillError` を `__cause__` に持ちます。読み込めた体で続けたり、そのスキルを飛ばしたりはしません。
+- **取ったスキルは、プロセス内に 60 秒だけ持ちます（DB のフォールバックではありません）。** SDK はスキルをキャッシュしないので、`fetch_skill` が持ちます。Langfuse で本文を直すと、期限の後の実行から効きます。一度取れた本文は、その後 Langfuse に届かなくなっても返り続けます。挙動の詳細（期限切れ・見つからなくなったとき）は [LLM の README の §2 の `fetch_skill`](../../integrations/llm/README.md#2-構成要素) を参照してください。
+- **本文は `SKILL.md` で、変数は展開しません。** `{{...}}` はそのまま届きます。frontmatter の `description` は、いまは使いません（モデルに見せる説明は Agent Skills の「説明」）。日時・天気・予定のデータは本文に埋め込めないので、下の「ツール」を呼ぶよう本文に書きます（ツール名は表の名前のとおりに書く）。
 - **使ったスキルは `loaded_skill(messages)` で実行の履歴から取ります。** 最初に読み込みに成功したスキル名を返し、どれも読み込まなければ `None` です。不明な名前・読み込み済みのスキルを読み込もうとすると、モデルに再試行を求めるだけで数えません。`run_companion` では続けて 3 回まで再試行でき、それを超えて失敗すると実行が失敗します（`LLMOutputError`。下の「上限と再試行」）。
 
 ## ツール
@@ -256,7 +256,7 @@ curl -s -X POST http://localhost:8000/companion/run/ \
 ## Langfuse プロンプトのラベル
 
 - **開発と本番は 1 つの Langfuse を共有しています。** 開発ではラベル `staging` を使い、確定した版にだけ `production` を付けます。
-- **スキルは自分のラベルを持ちます**（Agent Skills の「ラベル」。既定は `production`）。本文はスキル名と同じ名前のプロンプトをこのラベルで取るので、開発で登録するスキルは `staging` に変えてください。Langfuse にそのラベルの版がなければ、そのスキルを使う実行は 503 です。
+- **スキルは自分のラベルを持ちます**（Agent Skills の「ラベル」。既定は `production`）。本文はスキル名と同じ名前の Langfuse のスキルをこのラベルで取るので、開発で登録するスキルは `staging` に変えてください。Langfuse にそのラベルの版がなければ、そのスキルを使う実行は 503 です。
 - **システムプロンプトは、設定が選んだプロンプト（`system_prompt` の `Prompt`）の名前とラベルで取ります。** フォールバックはないので、そのラベルの版が Langfuse になければ、実行は 503 です。
 - プロンプト名の付け方は [LLM の README の §5](../../integrations/llm/README.md#5-langfuse-プロンプト命名規約) を参照してください。
 

@@ -5,6 +5,10 @@ class LangfusePromptError(Exception):
     """Langfuseプロンプト取得・コンパイルに関するエラー."""
 
 
+class LangfuseSkillError(Exception):
+    """Langfuse のスキル（SKILL.md）の取得に関するエラー."""
+
+
 class PromptUnavailableError(Exception):
     """プロンプト（Prompts のプロンプト・スキルの本文）を使えない.
 

@@ -58,17 +58,45 @@ def fake_litellm(mocker):
         yield install
 
 
+@pytest.fixture(autouse=True)
+def _empty_langfuse_skill_cache():
+    """取ったスキルのキャッシュ（プロセス内）を、テストの前後で空にする."""
+    from integrations.langfuse import client
+
+    client.clear_skill_cache()
+    yield
+    client.clear_skill_cache()
+
+
 @pytest.fixture
-def langfuse_prompts():
+def fake_langfuse():
+    """Langfuse のクライアントの代役（プロンプトとスキル。使ったテストは Langfuse へ出ない）."""
+    fake = FakeLangfuse()
+    with patch("langfuse.get_client", return_value=fake):
+        yield fake
+
+
+@pytest.fixture
+def langfuse_prompts(fake_langfuse):
     """Langfuse の text プロンプトの代役（`(プロンプト名, ラベル) → 本文` の dict）.
 
     使ったテストは Langfuse へ出ない。本文を返させたいテストは dict に入れる。
     入れていない名前・ラベルは SDK と同じく NotFoundError で取得に失敗する。
     companion のテストでは autouse（tests/features/companion/conftest.py）。
     """
-    prompts: dict[tuple[str, str], str] = {}
-    with patch("langfuse.get_client", return_value=FakeLangfuse(prompts)):
-        yield prompts
+    return fake_langfuse.prompts
+
+
+@pytest.fixture
+def langfuse_skills(fake_langfuse):
+    """Langfuse のスキルの代役（`(スキル名, ラベル) → SKILL.md の本文` の dict）.
+
+    `langfuse_prompts` と同じ代役のクライアントを使う。入れた本文には代役が frontmatter を
+    付ける（`---` で始まる値は、そのまま SKILL.md の内容になる）。入れていない名前・ラベルは
+    SDK と同じく NotFoundError で取得に失敗する。
+    companion のテストでは autouse（tests/features/companion/conftest.py）。
+    """
+    return fake_langfuse.skills
 
 
 @pytest.fixture

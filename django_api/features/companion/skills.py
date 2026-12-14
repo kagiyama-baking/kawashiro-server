@@ -3,8 +3,9 @@
 PydanticAI の on-demand capability を使う。モデルにはスキル名と説明の一覧（カタログ）だけを
 見せ、モデルが組み込みの `load_capability` ツールで読み込んだスキルの本文だけを、その後の
 リクエストに system として入れる。本文は読み込まれたときに、スキル名と同じ名前の Langfuse の
-text プロンプトをスキルのラベルで取り（`integrations.llm.skills.resolve_skill_body`。
-フォールバックはない）、1 回の実行で 1 回だけ取る。
+スキル（Skills）の SKILL.md をスキルのラベルで取り
+（`integrations.llm.skills.resolve_skill_body`。フォールバックはない）、1 回の実行で
+1 回だけ取る。
 
 スキルを指定した実行では capability を使わず、本文を実行の指示の末尾に足す
 （`skill_instructions`）。

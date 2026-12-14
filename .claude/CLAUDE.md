@@ -173,7 +173,7 @@ django_api/tests/
 ├── conftest.py              # 共通フィクスチャ（APIClient, User, Token等）+ 実 LLM・Langfuse へのガード
 ├── fixtures/
 │   ├── factories.py         # factory-boy ファクトリ（UserFactory等）
-│   ├── langfuse.py          # Langfuse のプロンプトの取得の代役（FakeLangfuse）
+│   ├── langfuse.py          # Langfuse のプロンプトとスキルの取得の代役（FakeLangfuse）
 │   ├── llm.py               # LLM の代役（ScriptedLLM）
 │   ├── migrations.py        # migration のテストのヘルパ（DB に当たっている時点のモデルを引く）
 │   ├── prompt_migrations.py # プロンプト（Prompt）の migration のテストの時点・ヘルパ（フィクスチャは integrations/llm/conftest.py）
@@ -238,6 +238,7 @@ def test_user_login_with_invalid_password_raises_error():
 | `ms_graph_client`             | OneDrive MSGraphClientモック       |
 | `fake_litellm`                | LiteLLM の HTTP 層の代役           |
 | `langfuse_prompts`            | Langfuse の text プロンプトの代役（`(プロンプト名, ラベル) → 本文` の dict。companion では autouse。HN Agent では 8 本の本文を入れた `hn_langfuse_prompts` が autouse） |
+| `langfuse_skills`             | Langfuse のスキルの代役（`(スキル名, ラベル) → SKILL.md の本文` の dict。`langfuse_prompts` と同じ代役のクライアント（`fake_langfuse`）を使う。companion では autouse） |
 | `langfuse_unreachable`        | Langfuse に届かない状態（`langfuse_prompts` の上に重ねる） |
 | `admin_site_client`           | 管理画面にスーパーユーザーでログインしたクライアント（`_static_storage_without_manifest` を使う） |
 | `_static_storage_without_manifest` | 静的ファイルを manifest なしの保存先にする（collectstatic なしで管理画面を描画できる） |
@@ -276,7 +277,7 @@ llm.requests[1].system_prompts  # system の本文の並び（指示の各部分
 
 ストリーミングの流し方は、`ScriptedLLM` では `stream_of("途中", hang=True)`（`gap` / `raises` も指定できる）、`fake_litellm` では `litellm_stream(...)` / `LiteLLMStreamBody` で指定します。切断は `response.close()` で再現します（`tests/fixtures/sse.py` の `SSEReader.disconnect`）。
 
-Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。Langfuse に届かない状態は `langfuse_unreachable` で再現します。
+Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。スキル（Agent Skills）の本文は、同じく `langfuse_skills` の `(スキル名, ラベル) → SKILL.md の本文` の dict に入れます（代役が frontmatter を付けて返す。`---` で始まる値は、そのまま `SKILL.md` の内容になる）。取ったスキルのキャッシュ（`integrations/langfuse/client.py`。プロセス内）は、`tests/conftest.py` がテストの前後で空にします。Langfuse に届かない状態は `langfuse_unreachable` で再現します。
 
 ## コーディング規約
 

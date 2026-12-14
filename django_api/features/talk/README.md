@@ -3,7 +3,7 @@
 Talk 設定（システムプロンプト・選べるシーン・音声）で、過去発話を引き継いで続けて話すチャット（`/talk/settings/`・`/talk/sessions/` 系）を提供する Django アプリです（admin のグループは「Talk」）。
 
 - チャット: セッションの作成時に Talk 設定とシーン（任意）を固定し、`ChatSession` / `ChatMessage` として PostgreSQL に永続化する。シーンの本文はシステムプロンプトの後ろに足す（ツールは使わない）。TTS 音声は `MEDIA_ROOT` 配下にファイル保存して認可付きで配信する
-- プロンプト本文は DB に持たず、Langfuse 上のプロンプトから取る（システムプロンプトは「AI設定 → Prompts」のプロンプト（`Prompt`）と同じ名前、シーンはスキル名と同じ名前のプロンプト。どちらもフォールバックはない。詳細は [../../integrations/llm/README.md](../../integrations/llm/README.md)）
+- プロンプト本文は DB に持たず、Langfuse から取る（システムプロンプトは「AI設定 → Prompts」のプロンプト（`Prompt`）と同じ名前の text プロンプト、シーンはスキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md`。どちらもフォールバックはない。詳細は [../../integrations/llm/README.md](../../integrations/llm/README.md)）
 
 ## アーキテクチャ
 
@@ -53,7 +53,7 @@ features/talk/
 
 - `save()` は `full_clean()` を呼びます（登録済みの名前で保存すると、admin では名前の欄のエラーになります）。並び順は名前順です。
 - `tts_*` の 9 項目は `AbstractTTSSettings`（`integrations/tts/models.py`）から継承します（Companion 設定と同じ項目）。`get_tts_options()` はまとめて辞書にし、`tts_enabled=False` なら `None`（音声を合成しない）です。
-- **シーンは、スキル名と同じ名前の Langfuse の text プロンプトの本文です**（スキルのラベルの版。フォールバックはありません）。ツールを使わないので、本文はツールを前提にせず、変数も書きません。
+- **シーンは、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` の本文です**（スキルのラベルの版。フォールバックはありません）。ツールを使わないので、本文はツールを前提にせず、変数も書きません。
 - チャットセッションは、作成時に Talk 設定（`setting`）とシーン（`skill`。なしなら空）を固定して持ちます（どちらも `on_delete=PROTECT`）。**チャットで使った Talk 設定とスキルは消せません。** 使わなくなったら無効にしてください。
 - LLM の接続先は「AI設定 → サービス設定」の `Talk`（`talk`）です。
 
@@ -73,7 +73,7 @@ features/talk/
 
 1. LLM の設定（`get_llm_settings("talk")`）を確かめる（Langfuse に問い合わせる前に止める）
 2. Talk 設定のシステムプロンプトの本文を Langfuse から取る（`resolve_prompt_text`。プロンプト名とラベルで取り、フォールバックはない。取れないか空なら 503）
-3. シーンがあれば、本文を Langfuse から取り（`resolve_skill_body`。スキル名と同じ名前のプロンプトをスキルのラベルで取る。フォールバックはなく、取れないか空なら 503）、`# シーン設定` の見出しでシステムプロンプトの後ろに足す
+3. シーンがあれば、本文を Langfuse から取り（`resolve_skill_body`。スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取る。フォールバックはなく、取れないか空なら 503）、`# シーン設定` の見出しでシステムプロンプトの後ろに足す
 
 ```
 <システムプロンプト>
@@ -84,7 +84,7 @@ features/talk/
 ```
 
 - 変数（`{{weather}}` など）は展開しません。ツールも使いません。
-- 本文の取り方（SDK のキャッシュ・期限切れの本文の扱い）は Companion と同じです（[Companion の README の「スキル」](../companion/README.md#スキル)）。プロンプトは毎ターン組み立て直すので、Langfuse で本文を直すと、キャッシュの期限（既定 60 秒）の後のターンから効きます。
+- 本文の取り方（キャッシュ・期限切れの本文の扱い）は [LLM の README の §2](../../integrations/llm/README.md#2-構成要素) の `fetch_text_prompt`（システムプロンプト）と `fetch_skill`（シーン）のとおりです。プロンプトは毎ターン組み立て直すので、Langfuse で本文を直すと、キャッシュの期限（既定 60 秒）の後のターンから効きます。
 
 ## API リファレンス
 

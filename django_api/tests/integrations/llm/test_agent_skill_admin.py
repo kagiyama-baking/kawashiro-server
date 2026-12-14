@@ -78,11 +78,16 @@ class TestAgentSkillAdmin:
             "is_enabled",
         }
 
-    def test_add_page_explains_body_is_prompt_with_same_name(self, admin_site_client):
-        """追加画面の説明に、本文はスキル名と同じ名前の Langfuse の text プロンプトから読むと出す."""
+    def test_add_page_explains_body_is_skill_md_of_langfuse_skill_with_same_name(
+        self, admin_site_client
+    ):
+        """追加画面の説明に、本文はスキル名と同じ名前の Langfuse のスキルの SKILL.md から読むと出す."""
         response = admin_site_client.get(reverse("admin:llm_config_agentskill_add"))
 
-        assert "スキル名と同じ名前の Langfuse の text プロンプト" in _content(response)
+        assert (
+            "スキル名と同じ名前の Langfuse のスキル（Skills）の SKILL.md"
+            in _content(response)
+        )
 
     def test_change_page_renders_description_as_textarea(self, admin_site_client):
         """説明は複数行で書ける."""
