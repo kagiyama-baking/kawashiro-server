@@ -27,7 +27,7 @@ LLM 接続・プロンプト管理・観測と、全エージェントで共有�
 - **`LLMServiceConfig`**（同上）
   サービス（`orchestrator` / `detective` / `devils_advocate` / `security_responder` / `talk` / `companion`）ごとに、使用する `LLMProviderConfig`・有効フラグ・タイムアウトを割り当てます。
 - **`AgentSkill`**（同上）
-  全エージェントで共有するスキル（Agent Skills）。名前・説明・Langfuse のラベル・有効を持ち、各機能の設定が M2M で選びます（`CompanionConfig.skills` と、シーンとして選ぶ `TalkSetting.skills`）。本文は、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` を `fetch_skill` で取ります（§4）。取るのは `resolve_skill_body(skill)`（`integrations/llm/skills.py`。全エージェント共通）で、取れないか空なら `PromptUnavailableError`（`integrations/langfuse/exceptions.py`）です。
+  全エージェントで共有するスキル（Agent Skills）。名前・Langfuse のラベル・有効と、説明の写しを持ち、各機能の設定が M2M で選びます（`CompanionConfig.skills` と、シーンとして選ぶ `TalkSetting.skills`）。説明と本文の正は、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` で、`fetch_skill` で取ります（§4）。取るのは `resolve_skill(skill)`（`integrations/llm/skills.py`。全エージェント共通。説明と本文を返す）と、本文だけを返す `resolve_skill_body(skill)` で、取れないか本文が空なら `PromptUnavailableError`（`integrations/langfuse/exceptions.py`）です。
 - **`Prompt`**（同上。admin の「AI設定 → Prompts」）
   全エージェントで共有するプロンプト。名前は本文を取る Langfuse の text プロンプトの名前そのもので、ラベルでその版を選びます（フォールバックはありません）。`HNAgentConfig`（8 本）/ `TalkSetting` / `CompanionConfig`（システムプロンプト `system_prompt`）から FK で参照されます（§4 の「Prompts」）。本文を取るのは `resolve_prompt_text`（下）です。
 - **`get_llm_settings(service_name)`**（`integrations/llm/config.py`）
@@ -141,7 +141,7 @@ flowchart LR
 | 項目 | 説明 |
 |---|---|
 | スキル名（`name`） | capability の id で、本文を読む Langfuse のスキル（Skills）の名前そのもの（例: `good-morning`）。**unique**。英小文字・数字をハイフンでつないだ形（`^[a-z0-9]+(-[a-z0-9]+)*\Z`）で 64 字以内。大文字・`_`・`:`・空白、先頭・末尾・連続のハイフンは不可。`instrumentation` は予約（下記） |
-| 説明（`description`） | どんな発話のときに使うスキルか。Companion ではモデルが読んでスキルを選ぶための文なので、発話の例を含める（Talk のシーンでは、フロントの選択肢に出る人が読む短い文）。必須、1024 字以内（admin では複数行の入力欄） |
+| 説明（`description`） | Langfuse のスキルの説明（`SKILL.md` の frontmatter の `description`）の**写し**。admin では入力できず（読み取り専用）、保存のたびに Langfuse から取り込む（1024 字まで。取れなければ前のまま（新規は空）で警告を出し、保存は止めない）。Talk のシーンの選択肢（フロント）と admin の表示に使う。Companion がモデルに見せる説明はこの写しではなく、実行のたびに Langfuse から取ったもの。直すときは Langfuse で直して、admin で保存し直す |
 | ラベル（`label`） | 本文を取る Langfuse のスキルのラベル（既定 `production`。使い分けは [Companion の README の「Langfuse プロンプトのラベル」](../../features/companion/README.md#langfuse-プロンプトのラベル)） |
 | 有効（`is_enabled`） | 既定 `True`。無効にしたスキルは、設定で選んでいても使わない |
 
@@ -260,7 +260,7 @@ except LLMClientError:
 | 状況 | 挙動 |
 |---|---|
 | Prompts のプロンプト（HN Agent の 8 本、Companion・Talk 設定のシステムプロンプト）を Langfuse から取れない（`LANGFUSE_*` が未設定・届かない・そのラベルのプロンプトがない・Chat 型・`langfuse` を import できない）か、本文が空 | **フェイルソフトしません（フォールバックなし）。** `resolve_prompt_text` が `PromptUnavailableError` にする。Companion と Talk のチャットは LLM を呼ばずに 503（Talk はそのターン）。HN Agent は 8 本のどれかが取れなければ、LLM を呼ばずに調査を中断する（詳細は [HN Agent の README の「Orchestrator」](../../features/hn_agent/README.md#orchestratororchestratorpy)）。SDK のキャッシュに一度取れた本文があれば、取り直しに失敗しても古い本文で動き続ける |
-| Agent Skill（Companion のスキル・Talk のシーン）の本文を Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、空 | **フェイルソフトしません。** `PromptUnavailableError` で実行（Talk ではそのターン）を止め、API は 503（フォールバックなし）。一度取れた本文があれば、取り直しに失敗しても前の本文で動き続ける（§2 の `fetch_skill`） |
+| Agent Skill（Companion のスキル・Talk のシーン）の本文を Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、空 | 使い方で分かれる（フォールバックなし）。**Companion の自動選択**は、そのスキルを error ログを出して一覧から外し、残りのスキルで続ける（[Companion の README の「スキル」](../../features/companion/README.md#スキル)）。**スキルを指定した実行と Talk のシーン**は、`PromptUnavailableError` で実行（Talk ではそのターン）を止め、API は 503。一度取れた本文があれば、取り直しに失敗しても前の本文で動き続ける（§2 の `fetch_skill`） |
 | Langfuse への `session_id` 付与失敗 | 警告ログのみ。Talk のチャットも Companion の実行も継続 |
 | Companion の出力（セリフと使ったスキル）を Langfuse のスパンに記録できない | 警告ログのみ。実行は続け、API はセリフを返す（[Companion の README の「トレース（Langfuse）」](../../features/companion/README.md#トレースlangfuse)） |
 | `LLMProviderConfig` の Virtual Key 未設定 | 環境変数 `LITELLM_MASTER_KEY` にフォールバック。それも未設定ならプレースホルダーのキーで送信し、認証の判断は LiteLLM Proxy に任せる |

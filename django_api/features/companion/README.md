@@ -2,7 +2,7 @@
 
 Companion は、全体で 1 つのエージェント設定（共通のシステムプロンプト）と、用途ごとの「スキル」（おはよう・おかえり・おやすみ など）を持つ Django アプリです。実行 API（`POST /companion/run/`）で受け取った発話からエージェントが合うスキルを選び、その手順に従ってセリフを返します（音声合成が有効なら音声も）。
 
-- スキルは admin の「Agent Skills」（`AgentSkill`。全エージェントで共有するモデル。項目は [LLM の README の「Agent Skills」](../../integrations/llm/README.md#agent-skillsagentskill)）に名前・説明・ラベル・有効を登録し、Companion 設定ではその中から使うものを選びます
+- スキルは admin の「Agent Skills」（`AgentSkill`。全エージェントで共有するモデル。項目は [LLM の README の「Agent Skills」](../../integrations/llm/README.md#agent-skillsagentskill)）に名前・ラベル・有効を登録し（説明は Langfuse のスキルから取り込む）、Companion 設定ではその中から使うものを選びます
 - スキルの本文は DB に持たず、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` を、スキルのラベルで取ります。フォールバックはありません（下の「スキル」）
 - システムプロンプトは DB に持たず、「AI設定 → Prompts」に登録したプロンプト（`Prompt`）の名前とラベルで、Langfuse 上の text プロンプトを取ります。フォールバックはありません（仕組みは [LLM の README の「Prompts」](../../integrations/llm/README.md#promptsprompt)）
 
@@ -81,14 +81,14 @@ features/companion/
 
 ## スキル
 
-`skills.py` の `build_skill_capabilities(skills)` が、スキルを PydanticAI の on-demand capability（`Capability(id=<スキル名>, description=<説明>, defer_loading=True)`）にします。並びは渡した順のままです。capability は取った本文を覚えるので、実行ごとに組み立てて渡します。スキルを指定した実行では capability を使わず、`skill_instructions(skill)` で本文を実行の指示の末尾に足します（下の「実行の流れ」）。
+`skills.py` の `build_skill_capabilities(skills)` が、スキルを PydanticAI の on-demand capability（`Capability(id=<スキル名>, description=<説明>, instructions=<本文>, defer_loading=True)`）にします。説明と本文は、ここで Langfuse のスキルから取ります（下の箇条書き）。並びは渡した順のままです。capability は取った本文を持つので、実行ごとに組み立てて渡します。スキルを指定した実行では capability を使わず、`skill_instructions(skill)` で本文を実行の指示の末尾に足します（下の「実行の流れ」）。
 
-- **モデルが最初に見るのは一覧（カタログ）だけです。** system にスキル名と説明が `- good-morning: 朝のあいさつ（「おはよう」など）` の形で並び、組み込みの `load_capability` ツールが足されます。一覧の見出し・囲み（`<context id="capability:deferred_capabilities">`）・後ろの注記は PydanticAI の英語の定型文です。本文はまだ送りません。
+- **モデルが最初に見るのは一覧（カタログ）だけです。** system にスキル名と説明（`SKILL.md` の frontmatter の `description`。DB の写しは使いません）が `- good-morning: 朝のあいさつ（「おはよう」など）` の形で並び、組み込みの `load_capability` ツールが足されます。一覧の見出し・囲み（`<context id="capability:deferred_capabilities">`）・後ろの注記は PydanticAI の英語の定型文です。本文はまだ送りません。
 - **モデルが `load_capability`（引数 `id` にスキル名）を呼ぶと、そのスキルの本文が以降のリクエストに入ります。** ツールの結果（読み込んだ旨の英語の定型文だけ）の直後の system（`<context id="capability:<スキル名>">` で囲んだもの）として届き、ユーザーの発話やツールの結果には混ざりません（送る形は `tests/integrations/llm/test_runtime.py` の `TestCapabilitiesContract` で固定）。読み込まなかったスキルの本文は送りません。
-- **本文は読み込まれたときに Langfuse から取り、1 回の実行で 1 回だけ取ります。** `resolve_skill_body(skill)`（`integrations/llm/skills.py`。全エージェント共通）が `fetch_skill(skill.name, label=skill.label)`（`integrations/langfuse/client.py`）で、スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取り、`SKILL.md` の本文（先頭の frontmatter を除いたもの）を使います。付属ファイル（`SKILL.md` 以外）は読みません。読み込んだ後はリクエストのたびに本文を送りますが、最初に取った本文を使い続けます（実行の途中で本文は変わりません）。取るのは呼び出し元のスレッドです。
-- **本文を取れないか、空ならエラーです（フォールバックはありません）。** Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、本文が空（空白だけ）なら、`PromptUnavailableError`（`integrations/langfuse/exceptions.py`）で実行ごと止めます（API では 503）。例外はスキル名を `prompt_name`、理由を `reason` に持ち、取れなかったときは元の `LangfuseSkillError` を `__cause__` に持ちます。読み込めた体で続けたり、そのスキルを飛ばしたりはしません。
+- **説明と本文は、実行の始め（capability を組み立てるとき）に Langfuse から取ります。** 選んだ有効なスキルごとに 1 回、`resolve_skill(skill)`（`integrations/llm/skills.py`。全エージェント共通）が `fetch_skill(skill.name, label=skill.label)`（`integrations/langfuse/client.py`）で、スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取り、`SKILL.md` の説明（frontmatter の `description`）と本文（先頭の frontmatter を除いたもの）を使います。付属ファイル（`SKILL.md` 以外）は読みません。実行の途中では取りに行かないので、実行の途中で本文は変わりません。遅らせているのはモデルに送る本文で、Langfuse からの取得ではありません（取得は下のキャッシュが効きます）。
+- **取れないスキルは一覧から外し、残りのスキルで続けます（フォールバックはありません）。** Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、本文が空（空白だけ）のスキルは、error ログ（`スキルを使えないので、一覧から外します`）を出して capability にしません。1 件の登録の誤りで実行ごと止めないためで、モデルにはそのスキルが見えません。どのスキルも使えなければ、一覧も `load_capability` も出さず、方針の読み込みの一文も入れません。スキルを指定した実行（`skill_instructions`）では外さず、`PromptUnavailableError`（`integrations/langfuse/exceptions.py`。スキル名を `prompt_name`、理由を `reason` に持ち、取れなかったときは元の `LangfuseSkillError` を `__cause__` に持つ）で止めます（API では 503）。
 - **取ったスキルは、プロセス内に 60 秒だけ持ちます（DB のフォールバックではありません）。** SDK はスキルをキャッシュしないので、`fetch_skill` が持ちます。Langfuse で本文を直すと、期限の後の実行から効きます。一度取れた本文は、その後 Langfuse に届かなくなっても返り続けます。挙動の詳細（期限切れ・見つからなくなったとき）は [LLM の README の §2 の `fetch_skill`](../../integrations/llm/README.md#2-構成要素) を参照してください。
-- **本文は `SKILL.md` で、変数は展開しません。** `{{...}}` はそのまま届きます。frontmatter の `description` は、いまは使いません（モデルに見せる説明は Agent Skills の「説明」）。日時・天気・予定のデータは本文に埋め込めないので、下の「ツール」を呼ぶよう本文に書きます（ツール名は表の名前のとおりに書く）。
+- **本文は `SKILL.md` で、変数は展開しません。** `{{...}}` はそのまま届きます。frontmatter の `description` が、モデルに見せる説明です（どんな発話のときに使うスキルかを、発話の例を含めて書く）。日時・天気・予定のデータは本文に埋め込めないので、下の「ツール」を呼ぶよう本文に書きます（ツール名は表の名前のとおりに書く）。
 - **使ったスキルは `loaded_skill(messages)` で実行の履歴から取ります。** 最初に読み込みに成功したスキル名を返し、どれも読み込まなければ `None` です。不明な名前・読み込み済みのスキルを読み込もうとすると、モデルに再試行を求めるだけで数えません。`run_companion` では続けて 3 回まで再試行でき、それを超えて失敗すると実行が失敗します（`LLMOutputError`。下の「上限と再試行」）。
 
 ## ツール
@@ -118,8 +118,8 @@ features/companion/
 | 2 | `skill` を指定したら、1 で読んだスキルの中から探す | 有効な設定で選ばれていない（Agent Skills に登録がない・登録はあるが選んでいない・ほかの設定だけが選んでいる）か、無効（`UnknownSkillError`。名前を `skill_name` に持つ） |
 | 3 | LLM の接続設定 `get_llm_settings("companion")` を読む | サービス設定 `companion` がない・無効（`LLMConfigurationError`） |
 | 4 | システムプロンプトの本文を Langfuse から取る（`resolve_prompt_text`。プロンプト名とラベルで取り、フォールバックはない） | 取れないか、本文が空（`PromptUnavailableError`。モデルは呼ばない） |
-| 5 | 実行の指示を組み立てる（下の「スキルの指定と自動選択」）。指定したスキルの本文はここで Langfuse から取る | 指定したスキルの本文を取れないか、空（`PromptUnavailableError`） |
-| 6 | エージェントを 1 回実行する（下の「上限と再試行」） | タイムアウト（`LLMTimeoutError`。1 リクエストごとのタイムアウトか、実行全体の `RUN_TIMEOUT` を過ぎた）、上限の超過・接続や HTTP の失敗（`LLMClientError`）、ツールの失敗が続いた・本文に漏れたツール呼び出しの書式が作り直させても直らない（`LLMOutputError`。下の「出力の検証」）、読み込んだスキルの本文を取れないか、空（`PromptUnavailableError`。モデルへのリクエストは、読み込みを決めた 1 回で止まる） |
+| 5 | 実行の指示を組み立てる（下の「スキルの指定と自動選択」）。スキルの説明と本文はここで Langfuse から取る（指定したスキルは本文だけ） | 指定したスキルの本文を取れないか、空（`PromptUnavailableError`）。指定しない実行では止まらない（取れないスキルは error ログを出して一覧から外す） |
+| 6 | エージェントを 1 回実行する（下の「上限と再試行」） | タイムアウト（`LLMTimeoutError`。1 リクエストごとのタイムアウトか、実行全体の `RUN_TIMEOUT` を過ぎた）、上限の超過・接続や HTTP の失敗（`LLMClientError`）、ツールの失敗が続いた・本文に漏れたツール呼び出しの書式が作り直させても直らない（`LLMOutputError`。下の「出力の検証」） |
 | 7 | 応答の前後の空白を除く | 空（`LLMOutputError`。音声合成はしない） |
 | 8 | 使ったスキルを決める（指定したスキル、なければ最初に読み込みに成功したスキル、どちらもなければ `None`） | — |
 | 9 | Langfuse のスパンに出力を記録する（下の「トレース（Langfuse）」） | 止まらない（warning ログだけ） |
@@ -132,8 +132,8 @@ features/companion/
 
 | | 自動選択（`skill` なし） | スキルの指定（`skill` あり） |
 |---|---|---|
-| 実行の指示（最初の system） | システムプロンプト → 応答の方針（選んだ有効なスキルがあれば読み込みの一文を含む） | システムプロンプト → 応答の方針（読み込みの一文なし） → 見出し `# 今回の手順` とスキルの本文 |
-| スキルの一覧と `load_capability` | 選んだ有効なスキルがあれば渡す（一覧は実行の指示の後ろの、別の system） | 渡さない |
+| 実行の指示（最初の system） | システムプロンプト → 応答の方針（使えるスキルがあれば読み込みの一文を含む） | システムプロンプト → 応答の方針（読み込みの一文なし） → 見出し `# 今回の手順` とスキルの本文 |
+| スキルの一覧と `load_capability` | 選んだ有効なスキルのうち、Langfuse から取れたものがあれば渡す（一覧は実行の指示の後ろの、別の system） | 渡さない |
 | スキルの本文が届くとき | モデルが読み込んだ後のリクエストから（会話途中の system） | 最初のリクエストから |
 | 読み込みの往復 | あり（読み込む分だけリクエストが増える） | なし |
 | 使ったスキル | 最初に読み込みに成功したスキル（読み込まなければ `None`） | 指定したスキル |
@@ -217,7 +217,7 @@ features/companion/
 | 400 | 指定したスキルが有効な Companion 設定で選ばれていないか、無効（`UnknownSkillError`） | `スキル「<名前>」は有効な Companion 設定で選ばれていないか、無効です` |
 | 401 | トークンがない・不正 | （`detail`） |
 | 429 | 回数の上限を超えた（下の「回数制限」） | （`detail`。`Retry-After` ヘッダ付き） |
-| 503 | 有効な設定がないか複数ある（`CompanionNotConfiguredError`）、サービス設定 `companion` がないか無効（`LLMConfigurationError`）、システムプロンプトかスキルの本文を Langfuse から取れないか、空（`PromptUnavailableError`） | `Companion の設定に問題があります` |
+| 503 | 有効な設定がないか複数ある（`CompanionNotConfiguredError`）、サービス設定 `companion` がないか無効（`LLMConfigurationError`）、システムプロンプトか、指定したスキルの本文を Langfuse から取れないか、空（`PromptUnavailableError`。指定しない実行では、取れないスキルは一覧から外して続ける） | `Companion の設定に問題があります` |
 | 504 | LLM のタイムアウト（`LLMTimeoutError`。実行全体の `RUN_TIMEOUT` の超過を含む） | `AI 生成サービスへのリクエストがタイムアウトしました` |
 | 504 | 音声合成のタイムアウト（`TTSTimeoutError`） | `音声合成サービスへのリクエストがタイムアウトしました` |
 | 502 | LLM の失敗（`LLMClientError`。上限の超過・接続や HTTP の失敗と、`LLMOutputError` の応答の不正・空の応答・ツールの失敗の連続・直らない呼び出しの書式の漏れを含む） | `AI 生成サービスでエラーが発生しました` |

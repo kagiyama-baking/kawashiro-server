@@ -5,20 +5,31 @@ from django.urls import reverse
 
 from integrations.llm.models import AgentSkill
 from tests.fixtures.factories import AgentSkillFactory
+from tests.fixtures.langfuse import skill_md
+
+MORNING_DESCRIPTION = "朝のあいさつ（「おはよう」など）"
 
 # 以前の、本文のプロンプト名の接頭辞（いまはスキル名がそのままプロンプト名なので画面に出さない）
 OLD_PROMPT_NAME_PREFIX = "companion-skill-"
 
 
 def _skill_form_data(**fields) -> dict:
-    """Agent Skills の追加フォームの送信内容."""
+    """Agent Skills の追加フォームの送信内容（説明は入力しない）."""
     return {
         "name": "good-morning",
-        "description": "朝のあいさつ（「おはよう」など）",
         "label": "staging",
         "is_enabled": "on",
         **fields,
     }
+
+
+@pytest.fixture(autouse=True)
+def morning_skill(langfuse_skills):
+    """Langfuse の代役に、good-morning のスキル（staging）を置く（管理画面のテストは Langfuse へ出ない）."""
+    langfuse_skills[("good-morning", "staging")] = skill_md(
+        MORNING_DESCRIPTION, "朝のあいさつをする"
+    )
+    return langfuse_skills
 
 
 def _content(response) -> str:
@@ -61,8 +72,8 @@ class TestAgentSkillAdmin:
         assert response.status_code == 200
         assert OLD_PROMPT_NAME_PREFIX not in _content(response)
 
-    def test_change_page_has_no_read_only_field(self, admin_site_client):
-        """変更画面に読み取り専用の欄はない（入力するのは名前・説明・有効・ラベル）."""
+    def test_change_page_shows_description_as_read_only(self, admin_site_client):
+        """変更画面の説明は読み取り専用（入力するのは名前・有効・ラベル。説明は Langfuse から取り込む）."""
         skill = AgentSkillFactory(name="good-morning")
 
         response = admin_site_client.get(
@@ -70,13 +81,8 @@ class TestAgentSkillAdmin:
         )
 
         adminform = response.context["adminform"]
-        assert not adminform.readonly_fields
-        assert set(adminform.form.fields) == {
-            "name",
-            "description",
-            "label",
-            "is_enabled",
-        }
+        assert adminform.readonly_fields == ("description",)
+        assert set(adminform.form.fields) == {"name", "label", "is_enabled"}
 
     def test_add_page_explains_body_is_skill_md_of_langfuse_skill_with_same_name(
         self, admin_site_client
@@ -89,30 +95,84 @@ class TestAgentSkillAdmin:
             in _content(response)
         )
 
-    def test_change_page_renders_description_as_textarea(self, admin_site_client):
-        """説明は複数行で書ける."""
-        skill = AgentSkillFactory(name="good-morning")
+    def test_add_with_valid_values_creates_skill_with_description_from_langfuse(
+        self, admin_site_client
+    ):
+        """追加画面から名前・ラベル・有効を入れて登録すると、説明は Langfuse のスキルから取り込む.
 
-        response = admin_site_client.get(
-            reverse("admin:llm_config_agentskill_change", args=[skill.pk])
-        )
-
-        assert '<textarea name="description"' in _content(response)
-
-    def test_add_with_valid_values_creates_skill(self, admin_site_client):
-        """追加画面から、名前・説明・ラベル・有効を入れてスキルを登録できる."""
+        送られてきた説明は使わない（説明の正は SKILL.md の frontmatter）。
+        """
         response = admin_site_client.post(
-            reverse("admin:llm_config_agentskill_add"), _skill_form_data()
+            reverse("admin:llm_config_agentskill_add"),
+            _skill_form_data(description="フォームから送った説明"),
         )
 
         assert response.status_code == 302
         skill = AgentSkill.objects.get()
         assert (skill.name, skill.description, skill.label, skill.is_enabled) == (
             "good-morning",
-            "朝のあいさつ（「おはよう」など）",
+            MORNING_DESCRIPTION,
             "staging",
             True,
         )
+
+    def test_add_without_langfuse_skill_saves_with_empty_description_and_warns(
+        self, admin_site_client, morning_skill
+    ):
+        """Langfuse にそのラベルのスキルがなくても登録はでき、説明は空のまま警告を出す."""
+        morning_skill.clear()
+
+        response = admin_site_client.post(
+            reverse("admin:llm_config_agentskill_add"), _skill_form_data(), follow=True
+        )
+
+        assert AgentSkill.objects.get().description == ""
+        assert "Langfuse から説明を取り込めませんでした" in _content(response)
+
+    def test_change_without_langfuse_skill_keeps_description_and_warns(
+        self, admin_site_client, morning_skill
+    ):
+        """Langfuse から取れないときに保存しても（無効にするなど）、前に取り込んだ説明は残る."""
+        skill = AgentSkillFactory(
+            name="good-morning", label="staging", description="前に取り込んだ説明"
+        )
+        morning_skill.clear()
+
+        response = admin_site_client.post(
+            reverse("admin:llm_config_agentskill_change", args=[skill.pk]),
+            _skill_form_data(is_enabled=""),
+            follow=True,
+        )
+
+        skill.refresh_from_db()
+        assert (skill.description, skill.is_enabled) == ("前に取り込んだ説明", False)
+        assert "Langfuse から説明を取り込めませんでした" in _content(response)
+
+    def test_change_takes_in_current_description_from_langfuse(self, admin_site_client):
+        """保存し直すと、説明を Langfuse のいまの説明に取り込み直す."""
+        skill = AgentSkillFactory(
+            name="good-morning", label="staging", description="前に取り込んだ説明"
+        )
+
+        admin_site_client.post(
+            reverse("admin:llm_config_agentskill_change", args=[skill.pk]),
+            _skill_form_data(),
+        )
+
+        skill.refresh_from_db()
+        assert skill.description == MORNING_DESCRIPTION
+
+    def test_add_with_too_long_langfuse_description_saves_first_1024_chars(
+        self, admin_site_client, morning_skill
+    ):
+        """Langfuse の説明が 1024 字を超えていたら、写しは先頭の 1024 字にする."""
+        morning_skill[("good-morning", "staging")] = skill_md("あ" * 1025, "本文")
+
+        admin_site_client.post(
+            reverse("admin:llm_config_agentskill_add"), _skill_form_data()
+        )
+
+        assert AgentSkill.objects.get().description == "あ" * 1024
 
     def test_add_with_duplicate_name_shows_error_and_saves_nothing(
         self, admin_site_client

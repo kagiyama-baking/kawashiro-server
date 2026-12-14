@@ -1,12 +1,23 @@
 """Langfuse のプロンプトとスキルの取得の代役."""
 
 import datetime as dt
+import re
 
 from langfuse.api import NotFoundError, SkillFile, SkillVersion
 from langfuse.model import Prompt_Text, TextPromptClient
 
 # 代役のスキルの説明（SKILL.md の frontmatter と、SkillVersion の description に入れる）
 FAKE_SKILL_DESCRIPTION = "代役のスキルの説明"
+# SKILL.md の frontmatter の description の行（代役が SkillVersion の description に写す）
+_DESCRIPTION_LINE = re.compile(r"^description:[ \t]*(.*)$", re.MULTILINE)
+
+
+def skill_md(description: str, body: str, *, name: str = "skill") -> str:
+    """frontmatter（name と description）つきの SKILL.md の内容を作る.
+
+    代役（`langfuse_skills`）に入れると、説明がこの description のスキルになる。
+    """
+    return f"---\nname: {name}\ndescription: {description}\n---\n\n{body}"
 
 
 def skill_version(
@@ -70,8 +81,9 @@ class _FakeSkillsApi:
     ) -> SkillVersion:
         """SDK と同じスキルの版を返す（ない名前・ラベルは SDK と同じ例外）.
 
-        入れた本文は、`---` で始まればそのまま SKILL.md の内容にし、そうでなければ
-        frontmatter（name と description）を前に付ける。付属ファイルも 1 つ持たせる。
+        入れた本文は、`---` で始まればそのまま SKILL.md の内容にし（説明は frontmatter の
+        description の行から読む。なければ空）、そうでなければ frontmatter（name と代役の
+        description）を前に付ける。付属ファイルも 1 つ持たせる。
         """
         try:
             body = self._skills[(skill_name, label)]
@@ -79,18 +91,17 @@ class _FakeSkillsApi:
             raise NotFoundError(
                 body={"message": f"Skill not found: {skill_name} (label={label})"}
             ) from None
-        skill_md = (
-            body
-            if body.startswith("---")
-            else (
-                f"---\nname: {skill_name}\n"
-                f"description: {FAKE_SKILL_DESCRIPTION}\n---\n\n{body}"
-            )
-        )
-        files = {"references/notes.md": "付属ファイル", "SKILL.md": skill_md}
+        if body.startswith("---"):
+            content = body
+            found = _DESCRIPTION_LINE.search(body)
+            description = found.group(1).strip() if found else ""
+        else:
+            content = skill_md(FAKE_SKILL_DESCRIPTION, body, name=skill_name)
+            description = FAKE_SKILL_DESCRIPTION
+        files = {"references/notes.md": "付属ファイル", "SKILL.md": content}
         if not include_content:
             files = dict.fromkeys(files)
-        return skill_version(skill_name, files, label=label)
+        return skill_version(skill_name, files, label=label, description=description)
 
 
 class _FakeApi:

@@ -37,6 +37,7 @@ from integrations.llm.runtime import _LITELLM_PROFILE
 from integrations.tts.client import TTSResult
 from integrations.tts.exceptions import TTSNetworkError
 from tests.fixtures.factories import AgentSkillFactory, CompanionConfigFactory
+from tests.fixtures.langfuse import skill_md
 from tests.fixtures.llm import (
     RecordedRequest,
     ScriptedLLM,
@@ -89,10 +90,15 @@ def _no_holiday_lookup():
         yield
 
 
-def _skill(langfuse_skills, name: str, body: str, **fields):
-    """スキルを登録し、本文を Langfuse のスキルの代役にスキルのラベルで置く."""
+def _skill(langfuse_skills, name: str, body: str, *, description=None, **fields):
+    """スキルを登録し、SKILL.md を Langfuse のスキルの代役にスキルのラベルで置く.
+
+    説明を渡すと SKILL.md の frontmatter に書く（DB の説明はファクトリの既定のまま）。
+    """
     skill = AgentSkillFactory(name=name, **fields)
-    langfuse_skills[(skill.name, skill.label)] = body
+    langfuse_skills[(skill.name, skill.label)] = (
+        body if description is None else skill_md(description, body)
+    )
     return skill
 
 
@@ -214,7 +220,10 @@ class TestAutoSelection:
     def test_run_companion_catalog_lists_only_enabled_skills_in_name_order(
         self, config
     ):
-        """一覧（システムプロンプトの後ろの別の system）には、有効なスキルだけが名前順に載る."""
+        """一覧（システムプロンプトの後ろの別の system）には、有効なスキルだけが名前順に載る.
+
+        説明は Langfuse のスキル（SKILL.md の frontmatter）のもの。
+        """
         llm = _scripted("こんにちは")
 
         _run(llm)
@@ -289,21 +298,35 @@ class TestAutoSelection:
 
         assert reply.skill == "good-morning"
 
-    def test_run_companion_when_loaded_skill_body_unavailable_raises_error_after_one_request(
+    def test_run_companion_leaves_unavailable_skill_out_of_catalog_and_continues(
         self, config, langfuse_skills
     ):
-        """読み込んだスキルの本文を Langfuse から取れなければ、続けずに PromptUnavailableError.
-
-        モデルへのリクエストは読み込みを決めた 1 回だけ（本文のない手順で答えさせない）。
-        """
+        """Langfuse から取れないスキルは一覧から外し、残りのスキルで実行を続ける."""
         del langfuse_skills[("good-morning", "staging")]
-        llm = _scripted(load_capability("good-morning"), "おはよう！")
+        llm = _scripted(load_capability("good-night"), "おやすみ！")
 
-        with pytest.raises(PromptUnavailableError) as exc_info:
-            _run(llm)
+        reply = _run(llm)
 
-        assert exc_info.value.prompt_name == "good-morning"
-        assert len(llm.requests) == 1
+        assert _catalog_entries(llm.requests[0]) == [
+            "- good-night: 夜のあいさつ（「おやすみ」など）"
+        ]
+        assert (reply.text, reply.skill) == ("おやすみ！", "good-night")
+
+    def test_run_companion_with_no_available_skill_offers_no_skills(
+        self, config, langfuse_skills
+    ):
+        """選んだスキルがどれも取れなければ、一覧も読み込みのツールも方針の一文も入れずに答える."""
+        langfuse_skills.clear()
+        llm = _scripted("こんにちは")
+
+        reply = _run(llm)
+
+        first = llm.requests[0]
+        assert first.instructions == (
+            f"{SYSTEM_PROMPT}\n\n{response_policy(can_load_skills=False)}"
+        )
+        assert "load_capability" not in _tool_names(first)
+        assert (reply.text, reply.skill) == ("こんにちは", None)
 
 
 class TestSkillSpecified:

@@ -1,12 +1,12 @@
 """スキル（AgentSkill を実行ごとの遅延 capability にする）のテスト.
 
-Langfuse は代役（`langfuse_skills`。conftest）にし、スキルの本文は (スキル名, ラベル) で
-入れたものを返させる（`fetch_skill` は本物のまま通し、呼び出しだけを記録する）。
+Langfuse は代役（`langfuse_skills`。conftest）にし、スキルの説明と本文は (スキル名, ラベル) で
+入れた SKILL.md のものを返させる（`fetch_skill` は本物のまま通し、呼び出しだけを記録する）。
 モデルは台本（`ScriptedLLM`）で差し替え、本番のプロファイルで `run_agent_sync` を通す。
 天気の地域は空にするので、ツールも外へ出ない。
 """
 
-import threading
+import logging
 from collections.abc import Sequence
 from unittest.mock import patch
 
@@ -35,6 +35,7 @@ from integrations.langfuse.exceptions import (
 from integrations.llm.exceptions import LLMOutputError
 from integrations.llm.runtime import _LITELLM_PROFILE, run_agent_sync
 from tests.fixtures.factories import AgentSkillFactory
+from tests.fixtures.langfuse import skill_md
 from tests.fixtures.llm import (
     RecordedRequest,
     ScriptedLLM,
@@ -43,12 +44,15 @@ from tests.fixtures.llm import (
     tool_call,
 )
 
+SKILLS_LOGGER = "features.companion.skills"
 SYSTEM_PROMPT = "システムプロンプト"
 MORNING_BODY = "天気と今日の予定に触れて、朝のあいさつをする"
 NIGHT_BODY = "明日の天気に触れて、おやすみのあいさつをする"
 # スキルの本文を置く Langfuse のプロンプト名（スキル名そのもの）
 MORNING_SKILL = "good-morning"
 NIGHT_SKILL = "good-night"
+MORNING_DESCRIPTION = "朝のあいさつ（「おはよう」など）"
+NIGHT_DESCRIPTION = "夜のあいさつ（「おやすみ」など）"
 EMPTY_TEXTS = ["", " \n\t "]
 
 
@@ -93,11 +97,11 @@ def _sent(request: RecordedRequest) -> str:
 
 @pytest.fixture
 def fetches():
-    """スキルの本文の取得を（スキル名, ラベル, 取得したスレッド）の順で記録する."""
-    calls: list[tuple[str, str, int]] = []
+    """スキルの取得を（スキル名, ラベル）の順で記録する."""
+    calls: list[tuple[str, str]] = []
 
     def record(name, *, label):
-        calls.append((name, label, threading.get_ident()))
+        calls.append((name, label))
         return fetch_skill(name, label=label)
 
     with patch("integrations.llm.skills.fetch_skill", side_effect=record):
@@ -106,16 +110,17 @@ def fetches():
 
 @pytest.fixture
 def skills(langfuse_skills):
-    """名前順と逆に並べたスキル 2 件（おやすみ → おはよう。本文は staging に置く）."""
-    langfuse_skills[(NIGHT_SKILL, "staging")] = NIGHT_BODY
-    langfuse_skills[(MORNING_SKILL, "staging")] = MORNING_BODY
+    """名前順と逆に並べたスキル 2 件（おやすみ → おはよう。SKILL.md は staging に置く）.
+
+    DB の説明は Langfuse の説明と違うものにしておく（一覧には Langfuse の説明が載る）。
+    """
+    langfuse_skills[(NIGHT_SKILL, "staging")] = skill_md(NIGHT_DESCRIPTION, NIGHT_BODY)
+    langfuse_skills[(MORNING_SKILL, "staging")] = skill_md(
+        MORNING_DESCRIPTION, MORNING_BODY
+    )
     return [
-        AgentSkillFactory.build(
-            name="good-night", description="夜のあいさつ（「おやすみ」など）"
-        ),
-        AgentSkillFactory.build(
-            name="good-morning", description="朝のあいさつ（「おはよう」など）"
-        ),
+        AgentSkillFactory.build(name="good-night", description="DB の説明（夜）"),
+        AgentSkillFactory.build(name="good-morning", description="DB の説明（朝）"),
     ]
 
 
@@ -169,12 +174,15 @@ class TestBuildSkillCapabilities:
     def test_skill_capabilities_before_load_list_names_and_descriptions_in_given_order(
         self, morning_run
     ):
-        """読み込む前の system には、スキル名と説明の一覧が渡した順で載る."""
+        """読み込む前の system には、スキル名と Langfuse の説明の一覧が渡した順で載る.
+
+        説明は SKILL.md の frontmatter のもので、DB の説明は使わない。
+        """
         llm, _ = morning_run
 
         assert _catalog_entries(llm.requests[0]) == [
-            "- good-night: 夜のあいさつ（「おやすみ」など）",
-            "- good-morning: 朝のあいさつ（「おはよう」など）",
+            f"- good-night: {NIGHT_DESCRIPTION}",
+            f"- good-morning: {MORNING_DESCRIPTION}",
         ]
 
     def test_skill_capabilities_before_load_offer_load_capability_without_bodies(
@@ -206,14 +214,15 @@ class TestBuildSkillCapabilities:
         assert len(llm.requests) == 2
         assert result.output == "おはよう！"
 
-    def test_skill_capabilities_fetch_body_once_with_skill_label_after_load(
+    def test_build_skill_capabilities_fetches_each_skill_once_with_its_label(
         self, skills, fetches
     ):
-        """読み込んだ後はリクエストのたびに本文を送るが、取るのは実行ごとに 1 回だけ.
+        """スキルは組み立てるときに、スキルごとに 1 回、そのスキルのラベルで取る.
 
-        取るのは読み込んだスキルのプロンプトを、そのスキルのラベルで。読み込まなかった
-        スキルの本文は取りに行かない。
+        読み込んだ後はリクエストのたびに本文を送るが、実行の途中では取りに行かない。
         """
+        capabilities = build_skill_capabilities(skills)
+        assert fetches == [(NIGHT_SKILL, "staging"), (MORNING_SKILL, "staging")]
         llm = _scripted(
             load_capability("good-morning"),
             tool_call("get_weather"),
@@ -221,53 +230,44 @@ class TestBuildSkillCapabilities:
             "おはよう！",
         )
 
-        _run(llm, build_skill_capabilities(skills))
+        _run(llm, capabilities)
 
         after_load = llm.requests[1:]
         assert len(after_load) == 3
         assert all(_has_in_system(request, MORNING_BODY) for request in after_load)
-        assert [(name, label) for name, label, _ in fetches] == [
-            (MORNING_SKILL, "staging")
-        ]
-
-    def test_skill_capabilities_fetch_body_on_calling_thread(self, skills, fetches):
-        """本文は呼び出し元のスレッドで取る（システムプロンプトと同じスレッド）."""
-        llm = _scripted(load_capability("good-morning"), "おはよう！")
-
-        _run(llm, build_skill_capabilities(skills))
-
-        assert [thread for _, _, thread in fetches] == [threading.get_ident()]
-
-    def test_skill_capabilities_without_load_never_fetch_bodies(self, skills, fetches):
-        """読み込まれなければ、どの本文も取りに行かない."""
-        _run(_scripted("こんにちは"), build_skill_capabilities(skills))
-
-        assert fetches == []
+        assert len(fetches) == 2
 
     @pytest.mark.parametrize(
         "body", [*EMPTY_TEXTS, None], ids=["empty", "whitespace", "unregistered"]
     )
-    def test_skill_capabilities_with_unavailable_body_raise_prompt_unavailable_error(
-        self, langfuse_skills, body
+    def test_build_skill_capabilities_skips_unavailable_skill_with_error_log(
+        self, skills, langfuse_skills, caplog, body
     ):
-        """本文が空か取れなければ PromptUnavailableError をそのまま送出し、読めた体で続けない.
+        """取れないか本文が空のスキルは、error ログを出して一覧から外し、残りで続ける."""
+        if body is None:
+            del langfuse_skills[(NIGHT_SKILL, "staging")]
+        else:
+            langfuse_skills[(NIGHT_SKILL, "staging")] = body
+        llm = _scripted("こんにちは")
 
-        LLM の失敗（`translate_llm_errors` の LLMClientError）に変えず、ExceptionGroup にも包まない。
-        """
-        if body is not None:
-            langfuse_skills[(MORNING_SKILL, "staging")] = body
-        llm = _scripted(load_capability("good-morning"), "おはよう！")
+        with caplog.at_level(logging.ERROR, logger=SKILLS_LOGGER):
+            capabilities = build_skill_capabilities(skills)
+        _run(llm, capabilities)
 
-        with pytest.raises(PromptUnavailableError) as exc_info:
-            _run(
-                llm,
-                build_skill_capabilities(
-                    [AgentSkillFactory.build(name="good-morning")]
-                ),
-            )
+        assert _catalog_entries(llm.requests[0]) == [
+            f"- good-morning: {MORNING_DESCRIPTION}"
+        ]
+        assert [record.levelname for record in caplog.records] == ["ERROR"]
+        assert NIGHT_SKILL in caplog.text
 
-        assert exc_info.value.prompt_name == MORNING_SKILL
-        assert len(llm.requests) == 1
+    def test_build_skill_capabilities_with_no_available_skill_returns_empty_list(
+        self, caplog
+    ):
+        """どのスキルも取れなければ capability を作らない（一覧も load_capability も出ない）."""
+        skills = [AgentSkillFactory.build(name="good-morning")]
+
+        with caplog.at_level(logging.ERROR, logger=SKILLS_LOGGER):
+            assert build_skill_capabilities(skills) == []
 
     def test_loaded_skill_with_skill_capabilities_returns_loaded_skill_name(
         self, morning_run

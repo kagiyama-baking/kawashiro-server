@@ -191,10 +191,11 @@ class AgentSkill(models.Model):
     """エージェントのスキル（Agent Skills。用途ごとの手順）.
 
     全エージェントで共有する（Companion 設定が使うスキルを `CompanionConfig.skills` で、
-    Talk 設定が選べるシーンを `TalkSetting.skills` で選ぶ）。Companion では名前と説明が
-    モデルに見せる一覧になり、Talk では説明がフロントの選択肢になる。本文はそのスキルを
-    使うときだけ、スキル名と同じ名前の Langfuse のスキル（Skills）の SKILL.md を `label` で
-    取る（フォールバックはない）。
+    Talk 設定が選べるシーンを `TalkSetting.skills` で選ぶ）。説明と本文の正は、スキル名と
+    同じ名前の Langfuse のスキル（Skills）の SKILL.md（`label` の版。フォールバックはない）。
+    Companion では、実行のたびに Langfuse から取った説明がモデルに見せる一覧になる。
+    `description` は管理画面で保存したときに取り込む写しで、Talk のフロントの選択肢と
+    管理画面の表示に使う。
     """
 
     name = models.CharField(
@@ -222,9 +223,12 @@ class AgentSkill(models.Model):
     description = models.CharField(
         "説明",
         max_length=1024,
+        blank=True,
+        default="",
         help_text=(
-            "どんな発話のときに使うスキルか（例: 朝のあいさつ。「おはよう」など）。"
-            "モデルはこの説明を読んで使うスキルを選ぶ。1024 字以内"
+            "Langfuse のスキルの説明（SKILL.md の frontmatter の description）の写し。"
+            "保存したときに取り込む（直すときは Langfuse で直して、保存し直す）。"
+            "Talk のシーンの選択肢に出る"
         ),
     )
     label = models.CharField(
