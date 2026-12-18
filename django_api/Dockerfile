@@ -9,6 +9,8 @@ ENV PYTHONUNBUFFERED=1
 # OpenSSLパッケージを明示的にアップグレード（CVE-2025-15467, CVE-2025-69419対応）
 # zlibを明示的にアップグレード（CVE-2026-22184対応）
 # curl/libcurlは修正版以上を必須にする（CVE-2026-92392対応。未提供ならビルドを失敗させる）
+# sqlite-libsも修正版以上を必須にする（CVE-2026-119586 ほか。未提供ならビルドを失敗させる）
+# busybox / busybox-binsh / ssl_clientも修正版以上を必須にする（CVE-2026-124747対応。未提供ならビルドを失敗させる）
 # ビルド時に --no-cache-filter=base を指定すると常に最新パッケージを取得
 RUN apk update && \
     apk upgrade --no-cache && \
@@ -17,6 +19,10 @@ RUN apk update && \
         tzdata \
         'curl>=8.23.0-r0' \
         'libcurl>=8.23.0-r0' \
+        'sqlite-libs>=3.54.1-r1' \
+        'busybox>=1.38.0-r12' \
+        'busybox-binsh>=1.38.0-r12' \
+        'ssl_client>=1.38.0-r12' \
         libheif \
         libpq \
         libcrypto3 \
