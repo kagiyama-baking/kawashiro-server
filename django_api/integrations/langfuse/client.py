@@ -106,23 +106,28 @@ def clear_skill_cache() -> None:
     _skill_cache.clear()
 
 
-def fetch_skill(name: str, *, label: str) -> LangfuseSkill:
+def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
     """Langfuse のスキルを名前とラベルで取り、SKILL.md の本文と説明を返す.
 
-    プロジェクトで Langfuse のスキルを取る唯一の経路（スキルの本文は
-    `integrations.llm.skills.resolve_skill_body` が使う）。フォールバックはなく、取れなければ
-    例外にする。付属ファイル（SKILL.md 以外）は読まない。
+    プロジェクトで Langfuse のスキルを取る唯一の経路（実行の経路は
+    `integrations.llm.skills.resolve_skill`、admin の説明の取り込みは `fresh=True` で使う）。
+    フォールバックはなく、取れなければ例外にする。付属ファイル（SKILL.md 以外）は読まない。
 
-    取ったスキルはプロセス内に `SKILL_CACHE_TTL_SECONDS` 秒だけ持つ（SDK のプロンプトの
-    キャッシュに合わせた挙動）。過ぎたらその場で取り直し、取り直しに失敗したら warning を
-    出して前に取ったものを返す。そのラベルの版が見つからなくなったときだけは、前のものを
-    返さずに忘れる。例外になるのは、キャッシュにまだ無いとき（初回や、忘れた後）の失敗。
+    取ったスキルはプロセス内に `SKILL_CACHE_TTL_SECONDS` 秒だけ持つ。過ぎたらその場で
+    取り直し、取り直しに失敗したら warning を出して前に取ったものを返す。そのラベルの版が
+    見つからなくなったときだけは、前のものを返さずに忘れる。例外になるのは、キャッシュに
+    まだ無いとき（初回や、忘れた後）の失敗。
+
+    `fresh=True` は、Langfuse のいまの内容が要るとき用（直した直後の取り込みなど）。期限内
+    でも取り直し、失敗したら前に取ったものを返さずに例外にする。取れたものはキャッシュに
+    入れ、失敗しても前に取ったものは忘れない（版が見つからないときを除く）。
 
     Langfuse と通信する同期関数なので、イベントループの外で呼ぶ。
 
     Args:
         name: Langfuse 上のスキル名
         label: 取得するラベル（production / staging など）
+        fresh: True なら、前に取ったものを使わずに取り直す
 
     Returns:
         スキルの版（本文は空のこともある。空かどうかは呼び出し側が判断する）
@@ -132,7 +137,7 @@ def fetch_skill(name: str, *, label: str) -> LangfuseSkill:
             版がない・SKILL.md の本文が返らないとき。取得の失敗は元の例外を __cause__ に持つ。
     """
     key = (name, label)
-    cached = _skill_cache.get(key)
+    cached = None if fresh else _skill_cache.get(key)
     now = time.monotonic()
     if cached is not None and now - cached[0] < SKILL_CACHE_TTL_SECONDS:
         return cached[1]

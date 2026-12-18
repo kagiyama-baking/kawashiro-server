@@ -208,11 +208,13 @@ class AgentSkillAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         """保存の前に、説明を Langfuse のスキルから取り込む.
 
-        取れないときも保存は止めない（取れないスキルを無効にできるように）。説明は前の
-        まま（新規なら空）にして、警告を出す。説明の写しは項目の長さ（1024 字）までにする。
+        Langfuse で直した直後の保存でもいまの説明になるよう、キャッシュを使わずに取り直す
+        （`fresh=True`）。取れたら、どの版から取り込んだかを伝える。取れないときも保存は
+        止めない（取れないスキルを無効にできるように）。説明は前のまま（新規なら空）にして、
+        警告を出す。説明の写しは項目の長さ（1024 字）までにする。
         """
         try:
-            langfuse_skill = fetch_skill(obj.name, label=obj.label)
+            langfuse_skill = fetch_skill(obj.name, label=obj.label, fresh=True)
         except LangfuseSkillError as exc:
             self.message_user(
                 request,
@@ -224,4 +226,9 @@ class AgentSkillAdmin(admin.ModelAdmin):
         else:
             max_length = AgentSkill._meta.get_field("description").max_length
             obj.description = langfuse_skill.description[:max_length]
+            self.message_user(
+                request,
+                f"説明を Langfuse のスキル（v{langfuse_skill.version}）から取り込みました。",
+                level=messages.INFO,
+            )
         super().save_model(request, obj, form, change)

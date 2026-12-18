@@ -494,6 +494,56 @@ class TestFetchSkill:
         with pytest.raises(LangfuseSkillError):
             fetch_skill("good-morning", label="staging")
 
+    def test_fetch_skill_with_fresh_ignores_cached_skill_within_ttl(
+        self, langfuse_skills, clock
+    ):
+        """fresh なら、TTL の間でも前に取ったものを使わずに取り直す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+
+        fresh = fetch_skill("good-morning", label="staging", fresh=True)
+
+        assert fresh.body == "新しい本文"
+
+    def test_fetch_skill_with_fresh_keeps_fetched_skill_for_later_calls(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """fresh で取ったものは、その後の呼び出しに Langfuse へ聞かずに返る."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+        fresh = fetch_skill("good-morning", label="staging", fresh=True)
+        asked = len(fake_langfuse.api.skills.calls)
+
+        assert fetch_skill("good-morning", label="staging") is fresh
+        assert len(fake_langfuse.api.skills.calls) == asked
+
+    def test_fetch_skill_with_fresh_when_unreachable_raises_instead_of_returning_stale(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """fresh の取り直しに失敗したら、前に取ったものは返さず LangfuseSkillError."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        fake_langfuse.unreachable = True
+
+        with pytest.raises(LangfuseSkillError) as exc_info:
+            fetch_skill("good-morning", label="staging", fresh=True)
+
+        assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+    def test_fetch_skill_with_fresh_when_unreachable_keeps_cached_skill_for_later_calls(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """fresh の取り直しに失敗しても、前に取ったものは忘れない（その後の呼び出しには返る）."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        first = fetch_skill("good-morning", label="staging")
+        fake_langfuse.unreachable = True
+        with pytest.raises(LangfuseSkillError):
+            fetch_skill("good-morning", label="staging", fresh=True)
+
+        assert fetch_skill("good-morning", label="staging") is first
+
 
 # 本物の Langfuse に作った確認用のスキル（tests/fixtures/langfuse_skill_version.json）
 RECORDED_SKILL = LangfuseSkill(

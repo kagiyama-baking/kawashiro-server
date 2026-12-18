@@ -3,6 +3,7 @@
 import pytest
 from django.urls import reverse
 
+from integrations.langfuse.client import fetch_skill
 from integrations.llm.models import AgentSkill
 from tests.fixtures.factories import AgentSkillFactory
 from tests.fixtures.langfuse import skill_md
@@ -161,6 +162,57 @@ class TestAgentSkillAdmin:
 
         skill.refresh_from_db()
         assert skill.description == MORNING_DESCRIPTION
+
+    def test_change_right_after_langfuse_edit_takes_in_new_description(
+        self, admin_site_client, morning_skill
+    ):
+        """Langfuse で説明を直した直後（キャッシュの期限内）に保存し直しても、新しい説明を取り込む."""
+        skill = AgentSkillFactory(name="good-morning", label="staging")
+        url = reverse("admin:llm_config_agentskill_change", args=[skill.pk])
+        admin_site_client.post(url, _skill_form_data())
+        morning_skill[("good-morning", "staging")] = skill_md(
+            "直した説明", "朝のあいさつをする"
+        )
+
+        admin_site_client.post(url, _skill_form_data())
+
+        skill.refresh_from_db()
+        assert skill.description == "直した説明"
+
+    def test_change_when_langfuse_unreachable_with_cached_skill_warns_and_keeps_description(
+        self, admin_site_client, fake_langfuse
+    ):
+        """実行の経路が取ったものがキャッシュにあっても、届かなければ警告を出して説明は前のまま."""
+        skill = AgentSkillFactory(
+            name="good-morning", label="staging", description="前に取り込んだ説明"
+        )
+        fetch_skill("good-morning", label="staging")
+        fake_langfuse.unreachable = True
+
+        response = admin_site_client.post(
+            reverse("admin:llm_config_agentskill_change", args=[skill.pk]),
+            _skill_form_data(),
+            follow=True,
+        )
+
+        skill.refresh_from_db()
+        assert skill.description == "前に取り込んだ説明"
+        assert "Langfuse から説明を取り込めませんでした" in _content(response)
+
+    def test_change_reports_version_of_langfuse_skill_taken_in(
+        self, admin_site_client, fake_langfuse
+    ):
+        """取り込んだら、どの版の説明かをメッセージに出す（ラベルの付け替え忘れに気づける）."""
+        fake_langfuse.skill_versions[("good-morning", "staging")] = 3
+        skill = AgentSkillFactory(name="good-morning", label="staging")
+
+        response = admin_site_client.post(
+            reverse("admin:llm_config_agentskill_change", args=[skill.pk]),
+            _skill_form_data(),
+            follow=True,
+        )
+
+        assert "説明を Langfuse のスキル（v3）から取り込みました" in _content(response)
 
     def test_add_with_too_long_langfuse_description_saves_first_1024_chars(
         self, admin_site_client, morning_skill
