@@ -88,6 +88,8 @@ function detail(
 }
 
 const morning = { name: 'good-morning', description: '朝のあいさつ' };
+// 説明を Langfuse から取り込めないまま保存したシーン。説明は空文字で届く
+const undescribed = { name: 'good-night', description: '' };
 const friendly: TalkSetting = {
     id: 1,
     name: 'フレンドリー',
@@ -316,6 +318,26 @@ describe('ChatThread', () => {
             expect(sceneSelect()).not.toHaveTextContent('good-morning');
         });
 
+        it('説明が空のシーンは、選択肢に名前を 1 行だけ出す', async () => {
+            const { user } = renderThread();
+            await loadSettings([{ ...voiced, skills: [undescribed] }]);
+
+            await user.click(sceneSelect());
+            const options = screen.getAllByRole('option');
+            expect(options).toHaveLength(2);
+            // 同じ名前を 2 行に重ねない
+            expect(options[1]).toHaveTextContent(/^good-night$/);
+        });
+
+        it('説明が空のシーンを選んだら、名前を出す', async () => {
+            renderThread();
+            await loadSettings([{ ...voiced, skills: [undescribed] }]);
+
+            act(() => store().selectSkill('good-night'));
+
+            expect(sceneSelect()).toHaveTextContent('good-night');
+        });
+
         it('「なし」を選び直すとシーンを外す', async () => {
             const { user } = renderThread();
             await loadSettings([voiced]);
@@ -373,6 +395,15 @@ describe('ChatThread', () => {
 
             expect(
                 screen.getByText('フレンドリー · 朝のあいさつ'),
+            ).toBeInTheDocument();
+        });
+
+        it('説明が空のシーンのチャットでは Talk 設定とシーンの名前を並べて出す', async () => {
+            renderThread();
+            await openSession(undefined, { skill: undescribed });
+
+            expect(
+                screen.getByText('フレンドリー · good-night'),
             ).toBeInTheDocument();
         });
 
