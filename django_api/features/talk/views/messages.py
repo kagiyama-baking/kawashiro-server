@@ -49,7 +49,7 @@ class ChatSessionMessageView(APIView):
             406: OpenApiResponse(description="Accept が text/event-stream のみ"),
             502: OpenApiResponse(description="LLM/TTS 等の外部サービスエラー"),
             503: OpenApiResponse(
-                description="LLM の設定がない / プロンプトの本文を使えない"
+                description="LLM の設定がない / システムプロンプトかシーンの本文を使えない"
             ),
             504: OpenApiResponse(description="外部サービスタイムアウト"),
         },
@@ -99,7 +99,7 @@ class ChatSessionMessageEditView(APIView):
             406: OpenApiResponse(description="Accept が text/event-stream のみ"),
             502: OpenApiResponse(description="LLM/TTS 等の外部サービスエラー"),
             503: OpenApiResponse(
-                description="LLM の設定がない / プロンプトの本文を使えない"
+                description="LLM の設定がない / システムプロンプトかシーンの本文を使えない"
             ),
             504: OpenApiResponse(description="外部サービスタイムアウト"),
         },

@@ -16,7 +16,7 @@ kawashiro-server/
 │   ├── health/              # ヘルスチェック（ミドルウェア方式、ALLOWED_HOSTS検証前に応答）
 │   ├── integrations/        # 外部サービス連携
 │   │   ├── llm/             # LiteLLM Proxy経由のPydanticAI実行基盤・接続設定・全エージェント共有のプロンプト（Prompts）とスキル（Agent Skills）。admin のグループ「AI設定」
-│   │   ├── langfuse/        # Langfuse 連携（プロンプトの取得・セッションの伝播）。モデルなし（migration の履歴のために残す）
+│   │   ├── langfuse/        # Langfuse 連携（プロンプトとスキルの取得・セッションの伝播）。モデルなし（migration の履歴のために残す）
 │   │   ├── msgraph/         # Microsoft Graph API設定・クライアント（証明書認証）
 │   │   ├── onedrive/        # OneDrive連携API
 │   │   ├── outlook/         # Outlook Calendar連携API
@@ -62,11 +62,11 @@ kawashiro-server/
 | 初期セットアップ（createsuperuser → admin 投入順 → 定期タスク登録） | `docs/initial-setup.md` |
 | Claude Code の定期実行のループ（daily-triage・handle-request）の予定タスクの設定・依頼の書き方・dry-run・判定の読み方 | `docs/loops.md`（手順の正は `.claude/loops/` と `.claude/skills/run-loop/SKILL.md`） |
 | API 一覧（アプリ × エンドポイント）・管理画面ガイド | `django_api/README.md` |
-| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
+| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・Langfuse のプロンプトとスキルの取得（キャッシュ・取れないときの扱い）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
 | Talk 設定（TalkSetting）・チャットセッション仕様（SSE のイベント・失敗と停止の挙動） | `django_api/features/talk/README.md` |
 | メディア変換の制限値 | `django_api/features/media/README.md` |
 | HN Agent アーキテクチャ・プロンプト変数・Celery タスク | `django_api/features/hn_agent/README.md` |
-| Companion の設定モデル（CompanionConfig）・スキルの本文の取得・ツールの契約・実行の流れ・API（エラー・回数制限）・Langfuse プロンプトのラベル | `django_api/features/companion/README.md` |
+| Companion の設定モデル（CompanionConfig）・スキルの一覧と読み込み（取れないスキルの扱い）・ツールの契約・実行の流れ・API（エラー・回数制限）・Langfuse プロンプトのラベル | `django_api/features/companion/README.md` |
 | 気象庁天気予報クライアント | `django_api/integrations/weather/README.md` |
 | 音声合成 API・モデル配置・CPU/GPU 切替 | `sbv2_api/README.md` |
 | フロントエンド画面・開発コマンド | `frontend/README.md` |

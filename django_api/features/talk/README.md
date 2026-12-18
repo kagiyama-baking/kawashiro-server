@@ -53,7 +53,7 @@ features/talk/
 
 - `save()` は `full_clean()` を呼びます（登録済みの名前で保存すると、admin では名前の欄のエラーになります）。並び順は名前順です。
 - `tts_*` の 9 項目は `AbstractTTSSettings`（`integrations/tts/models.py`）から継承します（Companion 設定と同じ項目）。`get_tts_options()` はまとめて辞書にし、`tts_enabled=False` なら `None`（音声を合成しない）です。
-- **シーンは、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` の本文です**（スキルのラベルの版。フォールバックはありません）。フロントの選択肢に出す説明（API の `description`）は、`SKILL.md` の frontmatter の `description` を admin の保存時に取り込んだ写しです（[Agent Skills](../../integrations/llm/README.md#agent-skillsagentskill) の「説明」）。ツールを使わないので、本文はツールを前提にせず、変数も書きません。
+- **シーンは、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` の本文です**（スキルのラベルの版。フォールバックはありません）。フロントの選択肢に出す説明（API の `description`）は、`SKILL.md` の frontmatter の `description` を admin の保存時に取り込んだ写しです（[Agent Skills](../../integrations/llm/README.md#agent-skillsagentskill) の「説明」。まだ取り込めていないスキルでは空文字で、フロントは代わりにスキル名を出す）。ツールを使わないので、本文はツールを前提にせず、変数も書きません。
 - チャットセッションは、作成時に Talk 設定（`setting`）とシーン（`skill`。なしなら空）を固定して持ちます（どちらも `on_delete=PROTECT`）。**チャットで使った Talk 設定とスキルは消せません。** 使わなくなったら無効にしてください。
 - LLM の接続先は「AI設定 → サービス設定」の `Talk`（`talk`）です。
 
@@ -84,7 +84,7 @@ features/talk/
 ```
 
 - 変数（`{{weather}}` など）は展開しません。ツールも使いません。
-- 本文の取り方（キャッシュ・期限切れの本文の扱い）は [LLM の README の §2](../../integrations/llm/README.md#2-構成要素) の `fetch_text_prompt`（システムプロンプト）と `fetch_skill`（シーン）のとおりです。プロンプトは毎ターン組み立て直すので、Langfuse で本文を直すと、キャッシュの期限（既定 60 秒）の後のターンから効きます。
+- 本文の取り方（キャッシュ・期限切れの本文の扱い）は [LLM の README の §2](../../integrations/llm/README.md#2-構成要素) の `fetch_text_prompt`（システムプロンプト）と `fetch_skill`（シーン）のとおりです。プロンプトは毎ターン組み立て直すので、Langfuse で本文を直すと、キャッシュの期限が切れて取り直した後のターンから効きます（期限は同じ §2）。
 
 ## API リファレンス
 

@@ -79,7 +79,8 @@ def response_policy(*, can_load_skills: bool) -> str:
     """応答の方針を返す.
 
     Args:
-        can_load_skills: スキルを読み込めるか（スキルを指定せず、有効なスキルがあるとき）。
+        can_load_skills: スキルを読み込めるか（スキルを指定せず、使えるスキル（Langfuse から
+            取れた有効なスキル）があるとき）。
             True のときだけ、合うスキルを読み込んでから答える一文を入れる
 
     Returns:

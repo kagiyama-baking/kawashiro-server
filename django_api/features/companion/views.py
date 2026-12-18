@@ -122,7 +122,7 @@ class CompanionRunView(APIView):
             503: OpenApiResponse(
                 description=(
                     "有効な Companion 設定か、サービス設定（AI設定）の companion がない、"
-                    "またはプロンプトの本文を取得できないか空"
+                    "またはシステムプロンプトか指定したスキルの本文を取得できないか空"
                 )
             ),
             504: OpenApiResponse(
