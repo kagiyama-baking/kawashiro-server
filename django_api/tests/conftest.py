@@ -11,7 +11,7 @@ from pydantic_ai.models import override_allow_model_requests
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from tests.fixtures.langfuse import FakeLangfuse
+from tests.fixtures.langfuse import FakeLangfuse, LangfuseHttp
 from tests.fixtures.llm import FakeLiteLLM
 
 # 開発者の .env に Langfuse キーがあってもテストからトレースを送らない。
@@ -100,12 +100,21 @@ def langfuse_skills(fake_langfuse):
 
 
 @pytest.fixture
-def langfuse_unreachable(langfuse_prompts):
-    """Langfuse に届かない（クライアントを用意できない。入れた本文も返らない）."""
-    with patch(
-        "langfuse.get_client", side_effect=ConnectionError("Langfuse に届きません")
-    ):
-        yield
+def langfuse_unreachable(fake_langfuse):
+    """Langfuse に届かない（取得が SDK と同じ httpx の接続の例外になる。入れた本文も返らない）."""
+    fake_langfuse.unreachable = True
+
+
+@pytest.fixture
+def langfuse_http():
+    """Langfuse の HTTP 層だけの代役（SDK の実物の `api` クライアントを通す）.
+
+    送る内容・応答の解釈・SDK の再試行を確かめるテストで使う（`requests` に送ったリクエスト、
+    `respond` に応答を返す関数）。SDK が再試行の前に入れる待ちは飛ばす。
+    """
+    fake = LangfuseHttp()
+    with patch("langfuse.get_client", return_value=fake), patch("time.sleep"):
+        yield fake
 
 
 @pytest.fixture
