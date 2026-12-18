@@ -20,6 +20,11 @@ _FRONTMATTER = re.compile(
 )
 # 取ったスキルを使い回す時間（秒）。SDK のプロンプトのキャッシュの既定に合わせる
 SKILL_CACHE_TTL_SECONDS = 60
+# スキルの取得では、SDK に再試行させない。SDK の既定は 5xx・429 の応答で 2 回まで待って
+# 試し直す（`Retry-After` があれば 1 回に最大 60 秒）ので、リクエストの中で長く待ちうる。
+# 失敗したら、前に取ったものを返すか、その場で例外にする（1 回の取得の上限は SDK の
+# タイムアウト。既定 5 秒）
+_SKILL_REQUEST_OPTIONS = {"max_retries": 0}
 
 
 def fetch_text_prompt(
@@ -114,9 +119,11 @@ def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
     フォールバックはなく、取れなければ例外にする。付属ファイル（SKILL.md 以外）は読まない。
 
     取ったスキルはプロセス内に `SKILL_CACHE_TTL_SECONDS` 秒だけ持つ。過ぎたらその場で
-    取り直し、取り直しに失敗したら warning を出して前に取ったものを返す。そのラベルの版が
-    見つからなくなったときだけは、前のものを返さずに忘れる。例外になるのは、キャッシュに
-    まだ無いとき（初回や、忘れた後）の失敗。
+    取り直し、取り直しに失敗したら warning を出して前に取ったものを返す。失敗した後は、
+    次の `SKILL_CACHE_TTL_SECONDS` 秒が過ぎるまで取り直さない（Langfuse に届かない間、
+    呼ばれるたびに待たない）。そのラベルの版が見つからなくなったときだけは、前のものを
+    返さずに忘れる。例外になるのは、キャッシュにまだ無いとき（初回や、忘れた後）の失敗。
+    SDK には再試行させないので、1 回の取得で待つのは SDK のタイムアウト（既定 5 秒）まで。
 
     `fresh=True` は、Langfuse のいまの内容が要るとき用（直した直後の取り込みなど）。期限内
     でも取り直し、失敗したら前に取ったものを返さずに例外にする。取れたものはキャッシュに
@@ -138,14 +145,14 @@ def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
     """
     key = (name, label)
     cached = None if fresh else _skill_cache.get(key)
-    now = time.monotonic()
-    if cached is not None and now - cached[0] < SKILL_CACHE_TTL_SECONDS:
+    if cached is not None and _now() - cached[0] < SKILL_CACHE_TTL_SECONDS:
         return cached[1]
 
     try:
         skill = _read_skill(name, label)
     except Exception as exc:
-        if _is_not_found(exc):
+        not_found = _is_not_found(exc)
+        if not_found:
             _skill_cache.pop(key, None)
         elif cached is not None:
             logger.warning(
@@ -154,18 +161,31 @@ def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
                 label,
                 exc_info=True,
             )
+            # 失敗も覚える。次に取り直すのは、いまから TTL の後
+            _skill_cache[key] = (_now(), cached[1])
             return cached[1]
         if isinstance(exc, LangfuseSkillError):
             raise
-        logger.warning(
-            "Langfuseスキル取得失敗: %s (label=%s)", name, label, exc_info=True
-        )
+        if not_found:
+            # 登録の誤り（名前・ラベルの違い）なので、スタックは付けない
+            logger.warning(
+                "Langfuse にスキルの版がありません: %s (label=%s)", name, label
+            )
+        else:
+            logger.warning(
+                "Langfuseスキル取得失敗: %s (label=%s)", name, label, exc_info=True
+            )
         raise LangfuseSkillError(
             f"Langfuse からスキルを取得できませんでした: {name} (label={label})"
         ) from exc
 
-    _skill_cache[key] = (now, skill)
+    _skill_cache[key] = (_now(), skill)
     return skill
+
+
+def _now() -> float:
+    """キャッシュの期限を数える時計（秒。単調増加）."""
+    return time.monotonic()
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -181,7 +201,12 @@ def _read_skill(name: str, label: str) -> LangfuseSkill:
     """Langfuse からスキルの版を取り、SKILL.md の frontmatter を除いて返す（キャッシュしない）."""
     from langfuse import get_client
 
-    version = get_client().api.skills.get(name, label=label, include_content=True)
+    version = get_client().api.skills.get(
+        name,
+        label=label,
+        include_content=True,
+        request_options=_SKILL_REQUEST_OPTIONS,
+    )
     content = next(
         (file.content for file in version.files if file.path == _SKILL_FILE), None
     )

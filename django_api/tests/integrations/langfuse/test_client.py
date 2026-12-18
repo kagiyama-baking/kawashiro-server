@@ -328,7 +328,7 @@ SKILL_BODY = "天気と今日の予定に触れて、朝のあいさつをする
 @pytest.fixture
 def clock():
     """`fetch_skill` が読む時計（秒）を止め、テストから進められるようにする."""
-    with patch("integrations.langfuse.client.time.monotonic", return_value=1000.0) as m:
+    with patch("integrations.langfuse.client._now", return_value=1000.0) as m:
         yield m
 
 
@@ -351,17 +351,20 @@ class TestFetchSkill:
         )
 
     @patch("langfuse.get_client")
-    def test_fetch_skill_asks_sdk_for_labeled_version_with_content(
+    def test_fetch_skill_asks_sdk_for_labeled_version_with_content_without_retries(
         self, mock_get_client
     ):
-        """SDK には名前とラベルを渡し、ファイルの本文も含めさせる."""
+        """SDK には名前とラベルを渡し、ファイルの本文も含めさせる（SDK の再試行は切る）."""
         get = mock_get_client.return_value.api.skills.get
         get.return_value = skill_version("good-morning", {"SKILL.md": SKILL_BODY})
 
         fetch_skill("good-morning", label="staging")
 
         get.assert_called_once_with(
-            "good-morning", label="staging", include_content=True
+            "good-morning",
+            label="staging",
+            include_content=True,
+            request_options={"max_retries": 0},
         )
 
     @pytest.mark.parametrize(
@@ -425,6 +428,21 @@ class TestFetchSkill:
         assert isinstance(exc_info.value.__cause__, NotFoundError)
         assert "good-morning" in caplog.text
 
+    def test_fetch_skill_without_version_for_label_warns_without_traceback(
+        self, langfuse_skills, caplog
+    ):
+        """版が見つからないのは登録の誤りなので、warning は名前とラベルだけでスタックを付けない."""
+        with (
+            caplog.at_level(logging.WARNING, logger=CLIENT_LOGGER),
+            pytest.raises(LangfuseSkillError),
+        ):
+            fetch_skill("good-morning", label="staging")
+
+        [record] = [r for r in caplog.records if r.name == CLIENT_LOGGER]
+        assert record.exc_info is None
+        assert "good-morning" in record.getMessage()
+        assert "staging" in record.getMessage()
+
     def test_fetch_skill_when_langfuse_unreachable_raises_skill_error(
         self, langfuse_unreachable
     ):
@@ -433,6 +451,19 @@ class TestFetchSkill:
             fetch_skill("good-morning", label="staging")
 
         assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+    def test_fetch_skill_when_langfuse_unreachable_warns_with_traceback(
+        self, langfuse_unreachable, caplog
+    ):
+        """届かないなどの想定外の失敗は、原因を追えるよう warning にスタックを付ける."""
+        with (
+            caplog.at_level(logging.WARNING, logger=CLIENT_LOGGER),
+            pytest.raises(LangfuseSkillError),
+        ):
+            fetch_skill("good-morning", label="staging")
+
+        [record] = [r for r in caplog.records if r.name == CLIENT_LOGGER]
+        assert record.exc_info is not None
 
     def test_fetch_skill_within_ttl_returns_cached_skill_without_asking_again(
         self, langfuse_skills, clock
@@ -477,6 +508,36 @@ class TestFetchSkill:
             assert fetch_skill("good-morning", label="staging") is first
 
         assert "good-morning" in caplog.text
+
+    def test_fetch_skill_after_failed_refresh_returns_stale_without_asking_again_within_ttl(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """取り直しに失敗した後は、次の TTL が過ぎるまで Langfuse に聞かずに前のものを返す."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        first = fetch_skill("good-morning", label="staging")
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+        fake_langfuse.unreachable = True
+        fetch_skill("good-morning", label="staging")
+        asked = len(fake_langfuse.api.skills.calls)
+        clock.return_value += SKILL_CACHE_TTL_SECONDS - 1
+
+        assert fetch_skill("good-morning", label="staging") is first
+        assert len(fake_langfuse.api.skills.calls) == asked
+
+    def test_fetch_skill_after_failed_refresh_fetches_again_after_another_ttl(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """取り直しに失敗しても、次の TTL が過ぎたらもう一度取りに行く."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+        fake_langfuse.unreachable = True
+        fetch_skill("good-morning", label="staging")
+        fake_langfuse.unreachable = False
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+
+        assert fetch_skill("good-morning", label="staging").body == "新しい本文"
 
     def test_fetch_skill_after_ttl_when_version_is_gone_raises_and_forgets_it(
         self, fake_langfuse, langfuse_skills, clock
@@ -589,3 +650,49 @@ class TestFetchSkillOverHttp:
             fetch_skill("good-morning", label="staging")
 
         assert isinstance(exc_info.value.__cause__, NotFoundError)
+
+    @pytest.mark.parametrize("status", [401, 429, 500, 503])
+    def test_fetch_skill_when_langfuse_answers_error_asks_only_once(
+        self, langfuse_http, status
+    ):
+        """エラーの応答では SDK に再試行させず（リクエストの中で待たない）、LangfuseSkillError."""
+        langfuse_http.respond = lambda _request: httpx.Response(
+            status, json={"message": "error"}, headers={"Retry-After": "60"}
+        )
+
+        with pytest.raises(LangfuseSkillError):
+            fetch_skill("good-morning", label="staging")
+
+        assert len(langfuse_http.requests) == 1
+
+    def test_fetch_skill_when_request_times_out_raises_skill_error_with_cause(
+        self, langfuse_http
+    ):
+        """応答が来ない（タイムアウト）なら、1 回で諦めて LangfuseSkillError（原因は httpx の例外）."""
+
+        def time_out(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectTimeout("timed out", request=request)
+
+        langfuse_http.respond = time_out
+
+        with pytest.raises(LangfuseSkillError) as exc_info:
+            fetch_skill("good-morning", label="staging")
+
+        assert isinstance(exc_info.value.__cause__, httpx.ConnectTimeout)
+        assert len(langfuse_http.requests) == 1
+
+    @pytest.mark.parametrize("status", [401, 500, 503])
+    def test_fetch_skill_after_ttl_when_langfuse_answers_error_returns_stale_skill(
+        self, langfuse_http, clock, status
+    ):
+        """取り直しがエラーの応答（見つからない以外）なら、前に取ったものを返す."""
+        langfuse_http.respond = lambda _request: httpx.Response(
+            200, json=recorded_skill_version()
+        )
+        first = fetch_skill(RECORDED_SKILL.name, label="latest")
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+        langfuse_http.respond = lambda _request: httpx.Response(
+            status, json={"message": "error"}
+        )
+
+        assert fetch_skill(RECORDED_SKILL.name, label="latest") is first
