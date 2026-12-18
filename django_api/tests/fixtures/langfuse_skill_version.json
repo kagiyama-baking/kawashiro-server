@@ -1,7 +1,7 @@
 {
   "id": "skill-version-id",
-  "createdAt": "2026-12-18T18:57:49.344Z",
-  "updatedAt": "2026-12-18T18:57:49.344Z",
+  "createdAt": "2026-12-18T19:31:45.908Z",
+  "updatedAt": "2026-12-18T19:31:45.908Z",
   "projectId": "project-id",
   "createdBy": "user-id",
   "name": "zz-probe-skill-fetch",
@@ -21,10 +21,10 @@
       "id": "file-id-0",
       "path": "SKILL.md",
       "blobId": "blob-id-0",
-      "sha256Hash": "5V4oJ1c7w1TrRcjd124ko7Lk/yrH8kO08ML2TzbHlGE=",
+      "sha256Hash": "PIevgIwoQ09PLbNXG4zR5pn3uqzlkCiHLY6W9+xDADQ=",
       "contentType": "text/plain",
-      "contentLength": 204,
-      "content": "---\nname: zz-probe-skill-fetch\ndescription: '確認用: 前提を確かめる \"probe\" #1 — 説明: コロンと引用符'\n---\n\n# 手順\n\n1. 一行目\n\n---\n\n2. 区切り線の後ろ（行末に空白）\n"
+      "contentLength": 207,
+      "content": "---\nname: zz-probe-skill-fetch\ndescription: '確認用: 前提を確かめる \"probe\" #1 — 説明: コロンと引用符'\n---\n\n# 手順\n\n1. 一行目（行末に空白）   \n\n---\n\n2. 区切り線の後ろ\n"
     },
     {
       "id": "file-id-1",

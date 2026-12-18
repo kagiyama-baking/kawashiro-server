@@ -350,23 +350,6 @@ class TestFetchSkill:
             body=SKILL_BODY,
         )
 
-    @patch("langfuse.get_client")
-    def test_fetch_skill_asks_sdk_for_labeled_version_with_content_without_retries(
-        self, mock_get_client
-    ):
-        """SDK には名前とラベルを渡し、ファイルの本文も含めさせる（SDK の再試行は切る）."""
-        get = mock_get_client.return_value.api.skills.get
-        get.return_value = skill_version("good-morning", {"SKILL.md": SKILL_BODY})
-
-        fetch_skill("good-morning", label="staging")
-
-        get.assert_called_once_with(
-            "good-morning",
-            label="staging",
-            include_content=True,
-            request_options={"max_retries": 0},
-        )
-
     @pytest.mark.parametrize(
         ("skill_md", "body"),
         [
@@ -539,6 +522,41 @@ class TestFetchSkill:
 
         assert fetch_skill("good-morning", label="staging").body == "新しい本文"
 
+    def test_fetch_skill_when_refresh_fails_keeps_newer_skill_cached_meanwhile(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """取り直しを待つ間に別の呼び出しが入れた新しい版を、取り直しの失敗で前の版に戻さない."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        langfuse_skills[("good-morning", "staging")] = "新しい本文"
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+        skills_api = fake_langfuse.api.skills
+        answer = skills_api.get
+
+        def fail_after_fresh_fetch_from_another_thread(*_args, **_options):
+            # 取り直しの応答を待つ間に、別のスレッド（admin の取り込みなど）が新しい版を入れる
+            skills_api.get = answer
+            fetch_skill("good-morning", label="staging", fresh=True)
+            raise httpx.ConnectError("Langfuse に届きません")
+
+        skills_api.get = fail_after_fresh_fetch_from_another_thread
+        fetch_skill("good-morning", label="staging")
+
+        assert fetch_skill("good-morning", label="staging").body == "新しい本文"
+
+    def test_fetch_skill_after_ttl_without_skill_md_content_returns_stale_skill(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """取り直した版に SKILL.md の本文がなければ、前に取ったものを返す（届かないときと同じ扱い）."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        first = fetch_skill("good-morning", label="staging")
+        clock.return_value += SKILL_CACHE_TTL_SECONDS
+        fake_langfuse.api.skills.get = lambda *_args, **_options: skill_version(
+            "good-morning", {"references/notes.md": "付属"}, label="staging"
+        )
+
+        assert fetch_skill("good-morning", label="staging") is first
+
     def test_fetch_skill_after_ttl_when_version_is_gone_raises_and_forgets_it(
         self, fake_langfuse, langfuse_skills, clock
     ):
@@ -605,13 +623,28 @@ class TestFetchSkill:
 
         assert fetch_skill("good-morning", label="staging") is first
 
+    def test_fetch_skill_with_fresh_when_version_is_gone_raises_and_forgets_it(
+        self, fake_langfuse, langfuse_skills, clock
+    ):
+        """fresh で版が見つからなくなっていたら、前に取ったものを忘れる（期限内でも返さない）."""
+        langfuse_skills[("good-morning", "staging")] = SKILL_BODY
+        fetch_skill("good-morning", label="staging")
+        del langfuse_skills[("good-morning", "staging")]
+
+        with pytest.raises(LangfuseSkillError):
+            fetch_skill("good-morning", label="staging", fresh=True)
+        # 忘れているので、期限内でも、Langfuse に届かなくなっても前のものは返らない
+        fake_langfuse.unreachable = True
+        with pytest.raises(LangfuseSkillError):
+            fetch_skill("good-morning", label="staging")
+
 
 # 本物の Langfuse に作った確認用のスキル（tests/fixtures/langfuse_skill_version.json）
 RECORDED_SKILL = LangfuseSkill(
     name="zz-probe-skill-fetch",
     version=1,
     description='確認用: 前提を確かめる "probe" #1 — 説明: コロンと引用符',
-    body="# 手順\n\n1. 一行目\n\n---\n\n2. 区切り線の後ろ（行末に空白）",
+    body="# 手順\n\n1. 一行目（行末に空白）   \n\n---\n\n2. 区切り線の後ろ",
 )
 
 
@@ -651,11 +684,11 @@ class TestFetchSkillOverHttp:
 
         assert isinstance(exc_info.value.__cause__, NotFoundError)
 
-    @pytest.mark.parametrize("status", [401, 429, 500, 503])
-    def test_fetch_skill_when_langfuse_answers_error_asks_only_once(
+    @pytest.mark.parametrize("status", [408, 409, 429, 500, 503])
+    def test_fetch_skill_when_langfuse_answers_retryable_error_asks_only_once(
         self, langfuse_http, status
     ):
-        """エラーの応答では SDK に再試行させず（リクエストの中で待たない）、LangfuseSkillError."""
+        """SDK が既定では試し直す応答でも、再試行させず（リクエストの中で待たない）LangfuseSkillError."""
         langfuse_http.respond = lambda _request: httpx.Response(
             status, json={"message": "error"}, headers={"Retry-After": "60"}
         )

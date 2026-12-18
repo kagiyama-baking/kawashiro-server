@@ -22,8 +22,8 @@ _FRONTMATTER = re.compile(
 SKILL_CACHE_TTL_SECONDS = 60
 # スキルの取得では、SDK に再試行させない。SDK の既定は 5xx・429 の応答で 2 回まで待って
 # 試し直す（`Retry-After` があれば 1 回に最大 60 秒）ので、リクエストの中で長く待ちうる。
-# 失敗したら、前に取ったものを返すか、その場で例外にする（1 回の取得の上限は SDK の
-# タイムアウト。既定 5 秒）
+# 失敗したら、前に取ったものを返すか、その場で例外にする。1 回の取得は SDK のタイムアウト
+# （既定 5 秒。接続・応答待ちなどの段階ごとで、名前解決の待ちは含まない）で打ち切られる
 _SKILL_REQUEST_OPTIONS = {"max_retries": 0}
 
 
@@ -123,7 +123,8 @@ def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
     次の `SKILL_CACHE_TTL_SECONDS` 秒が過ぎるまで取り直さない（Langfuse に届かない間、
     呼ばれるたびに待たない）。そのラベルの版が見つからなくなったときだけは、前のものを
     返さずに忘れる。例外になるのは、キャッシュにまだ無いとき（初回や、忘れた後）の失敗。
-    SDK には再試行させないので、1 回の取得で待つのは SDK のタイムアウト（既定 5 秒）まで。
+    SDK には再試行させないので、1 回の取得は SDK のタイムアウト（既定 5 秒。接続・応答待ち
+    などの段階ごと）で打ち切られる。
 
     `fresh=True` は、Langfuse のいまの内容が要るとき用（直した直後の取り込みなど）。期限内
     でも取り直し、失敗したら前に取ったものを返さずに例外にする。取れたものはキャッシュに
@@ -161,8 +162,10 @@ def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
                 label,
                 exc_info=True,
             )
-            # 失敗も覚える。次に取り直すのは、いまから TTL の後
-            _skill_cache[key] = (_now(), cached[1])
+            # 失敗も覚える。次に取り直すのは、いまから TTL の後。応答を待つ間にほかの
+            # 呼び出しが入れ直していたら（新しい版かもしれない）、それには触らない
+            if _skill_cache.get(key) is cached:
+                _skill_cache[key] = (_now(), cached[1])
             return cached[1]
         if isinstance(exc, LangfuseSkillError):
             raise

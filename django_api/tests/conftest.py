@@ -110,10 +110,14 @@ def langfuse_http():
     """Langfuse の HTTP 層だけの代役（SDK の実物の `api` クライアントを通す）.
 
     送る内容・応答の解釈・SDK の再試行を確かめるテストで使う（`requests` に送ったリクエスト、
-    `respond` に応答を返す関数）。SDK が再試行の前に入れる待ちは飛ばす。
+    `respond` に応答を返す関数）。SDK が再試行の前に入れる待ちは 0 秒にする（SDK の中だけを
+    差し替える。プロセス全体の `time.sleep` には触らない）。
     """
     fake = LangfuseHttp()
-    with patch("langfuse.get_client", return_value=fake), patch("time.sleep"):
+    with (
+        patch("langfuse.get_client", return_value=fake),
+        patch("langfuse.api.core.http_client._retry_timeout", return_value=0),
+    ):
         yield fake
 
 

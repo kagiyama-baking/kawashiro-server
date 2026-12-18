@@ -107,7 +107,8 @@ class _FakeSkillsApi:
 
         引数は SDK の `api.skills.get` と同じ。ラベルを省くと、実物と同じく `production` を
         引く。版の番号での取得には対応しない。入れた本文は、`---` で始まればそのまま
-        SKILL.md の内容にし（説明は frontmatter の description の行から読む。なければ空）、
+        SKILL.md の内容にし（説明は frontmatter の description の行をそのまま読む。なければ空。
+        実物は YAML として解釈するので、引用符や複数行で書いた説明は実物と違う値になる）、
         そうでなければ frontmatter（name と代役の description）を前に付ける。付属ファイルも
         1 つ持たせる。版の番号は `FakeLangfuse.skill_versions` に入れたもの（なければ 1）。
         """

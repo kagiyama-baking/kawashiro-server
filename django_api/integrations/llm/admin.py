@@ -211,24 +211,22 @@ class AgentSkillAdmin(admin.ModelAdmin):
         Langfuse で直した直後の保存でもいまの説明になるよう、キャッシュを使わずに取り直す
         （`fresh=True`）。取れたら、どの版から取り込んだかを伝える。取れないときも保存は
         止めない（取れないスキルを無効にできるように）。説明は前のまま（新規なら空）にして、
-        警告を出す。説明の写しは項目の長さ（1024 字）までにする。
+        警告を出す。説明の写しは項目の長さ（1024 字）までにする。メッセージは保存の後に出す
+        （保存できなかったのに「取り込みました」と残さない）。
         """
         try:
             langfuse_skill = fetch_skill(obj.name, label=obj.label, fresh=True)
         except LangfuseSkillError as exc:
-            self.message_user(
-                request,
+            level = messages.WARNING
+            message = (
                 f"Langfuse から説明を取り込めませんでした（{exc}）。"
                 "説明は前のままです。Langfuse にこの名前・ラベルのスキルがあるか確かめて、"
-                "保存し直してください。",
-                level=messages.WARNING,
+                "保存し直してください。"
             )
         else:
             max_length = AgentSkill._meta.get_field("description").max_length
             obj.description = langfuse_skill.description[:max_length]
-            self.message_user(
-                request,
-                f"説明を Langfuse のスキル（v{langfuse_skill.version}）から取り込みました。",
-                level=messages.INFO,
-            )
+            level = messages.INFO
+            message = f"説明を Langfuse のスキル（v{langfuse_skill.version}）から取り込みました。"
         super().save_model(request, obj, form, change)
+        self.message_user(request, message, level=level)

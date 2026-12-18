@@ -10,14 +10,15 @@ class LangfuseSkillError(Exception):
 
 
 class PromptUnavailableError(Exception):
-    """プロンプト（Prompts のプロンプト・スキルの本文）を使えない.
+    """プロンプト（Prompts のプロンプト）か、スキル（Agent Skills）の本文を使えない.
 
-    Langfuse から取れない（`reason` に取得の失敗を書き、元の例外を `__cause__` に持つ）か、
-    本文が空（空白だけ）のとき。どちらにもフォールバックはない。
+    Langfuse から取れない（`reason` に取得の失敗を書き、元の例外を `__cause__` に持つ。
+    プロンプトは `LangfusePromptError`、スキルは `LangfuseSkillError`）か、本文が空
+    （空白だけ）のとき。どちらにもフォールバックはない。
 
     Attributes:
-        prompt_name: 使えなかったプロンプトの Langfuse のプロンプト名（Prompts の
-            プロンプト名・スキル名と同じ）
+        prompt_name: 使えなかったものの名前（Prompts のプロンプト名か、スキル名。どちらも
+            Langfuse 上の名前と同じ）
         reason: 使えなかった理由（本文が空・取得の失敗）
     """
 
