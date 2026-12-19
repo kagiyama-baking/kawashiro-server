@@ -105,12 +105,9 @@ class TestAgentSkillValidation:
 
         assert "description" in exc_info.value.message_dict
 
-    def test_skill_description_empty_raises_validation_error(self):
-        """説明は必須（モデルはこれを読んでスキルを選ぶ）."""
-        with pytest.raises(ValidationError) as exc_info:
-            _unsaved_skill(description="").full_clean()
-
-        assert "description" in exc_info.value.message_dict
+    def test_skill_description_empty_passes_validation(self):
+        """説明は空でもよい（Langfuse のスキルの説明の写しで、取り込む前は空）."""
+        _unsaved_skill(description="").full_clean()
 
     def test_skill_label_empty_raises_validation_error(self):
         """ラベルは必須（本文を取る Langfuse のラベル）."""

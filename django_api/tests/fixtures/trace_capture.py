@@ -148,13 +148,14 @@ def _run_talk_through_litellm():
 def _run_companion():
     """Companion をスキルの読み込みと音声合成つきで実行する（音声は代役が返す）.
 
-    スキルの本文の取得（`fetch_text_prompt`）も Langfuse サーバーへ出ないよう差し替える
+    スキルの本文の取得（`fetch_skill`）も Langfuse サーバーへ出ないよう差し替える
     （システムプロンプトは main の差し替えで解決する）。セッション ID が決まるよう、
     Django の現在時刻は COMPANION_NOW に固定する。
     """
     from features.companion.agent import COMPANION_AGENT
     from features.companion.models import CompanionConfig
     from features.companion.services import run_companion
+    from integrations.langfuse.client import LangfuseSkill
     from integrations.llm.models import AgentSkill, Prompt
     from integrations.llm.runtime import _LITELLM_PROFILE
     from integrations.tts.client import TTSResult
@@ -172,7 +173,12 @@ def _run_companion():
     )
     with (
         COMPANION_AGENT.override(model=llm.model),
-        patch("integrations.llm.skills.fetch_text_prompt", return_value="手順"),
+        patch(
+            "integrations.llm.skills.fetch_skill",
+            return_value=LangfuseSkill(
+                name="good-morning", version=1, description="朝のあいさつ", body="手順"
+            ),
+        ),
         patch("features.companion.services.TTSClient") as tts_client,
         patch("django.utils.timezone.now", return_value=COMPANION_NOW),
     ):

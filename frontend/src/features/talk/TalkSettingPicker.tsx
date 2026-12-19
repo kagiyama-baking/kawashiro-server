@@ -17,11 +17,31 @@ const TRIGGER_CLASS = 'w-auto max-w-full min-w-44';
 const NO_SETTINGS =
     '選べる Talk 設定がありません。管理画面の Talk → Talk 設定で有効にしてください。';
 
+/** シーンの表示名。説明を取り込めていない（空文字の）シーンはスキル名で出す。 */
+function sceneLabel(scene: TalkScene): string {
+    return scene.description || scene.name;
+}
+
 function sessionSettingLabel(session: ChatSessionListItem): string {
     if (session.setting === null) return '（Talk 設定なし）';
     return session.skill === null
         ? session.setting.name
-        : `${session.setting.name} · ${session.skill.description}`;
+        : `${session.setting.name} · ${sceneLabel(session.skill)}`;
+}
+
+/** シーンの選択肢の中身。表示名を主に名前を添えるが、表示名が名前そのもの（説明が空）なら重ねない。 */
+function SceneOptionText({ scene }: { readonly scene: TalkScene }) {
+    const label = sceneLabel(scene);
+    return (
+        <span className="flex flex-col">
+            <span>{label}</span>
+            {label !== scene.name && (
+                <span className="font-latin text-ink-subtle text-xs">
+                    {scene.name}
+                </span>
+            )}
+        </span>
+    );
 }
 
 function SceneSelect({ scenes }: { readonly scenes: readonly TalkScene[] }) {
@@ -37,10 +57,10 @@ function SceneSelect({ scenes }: { readonly scenes: readonly TalkScene[] }) {
             }
         >
             <SelectTrigger className={TRIGGER_CLASS} aria-label="シーン">
-                {/* 選択肢には名前も添えるが、選んだ後は説明だけを出す */}
+                {/* 選択肢には名前も添えるが、選んだ後は表示名だけを出す */}
                 <SelectValue>
                     <span className="truncate">
-                        {selected?.description ?? 'なし'}
+                        {selected === undefined ? 'なし' : sceneLabel(selected)}
                     </span>
                 </SelectValue>
             </SelectTrigger>
@@ -48,12 +68,7 @@ function SceneSelect({ scenes }: { readonly scenes: readonly TalkScene[] }) {
                 <SelectItem value={NO_SCENE}>なし</SelectItem>
                 {scenes.map((scene) => (
                     <SelectItem key={scene.name} value={scene.name}>
-                        <span className="flex flex-col">
-                            <span>{scene.description}</span>
-                            <span className="font-latin text-ink-subtle text-xs">
-                                {scene.name}
-                            </span>
-                        </span>
+                        <SceneOptionText scene={scene} />
                     </SelectItem>
                 ))}
             </SelectContent>

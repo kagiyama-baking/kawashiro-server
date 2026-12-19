@@ -17,6 +17,11 @@ FROM nginx:alpine AS base
 # nginx:alpine 同梱の curl/libcurl は修正版以上を必須にする
 # （CVE-2026-92392 対応。リポジトリに未提供ならビルドを失敗させる）。
 # libxml2 も同様に修正版以上を必須にする（CVE-2026-86144 対応）。
+# busybox / busybox-binsh / ssl_client の修正版 1.37.0-r35（CVE-2026-38754, CVE-2026-124747）は、
+# Alpine の aarch64 にまだ出ていない（1.37.0-r32 まで）ので必須にしない。必須にすると multi-arch の
+# ビルドが arm64 で落ち、ほかの修正もリリースできなくなる。下の apk upgrade がビルドのたびに
+# その時点の最新版を入れるので、公開された後の最初のビルドで入る。
+# 最低版を足すときは、x86_64 と aarch64 の両方のリポジトリに出ていることを先に確かめる。
 RUN apk upgrade --no-cache && \
     apk add --no-cache 'curl>=8.23.0-r0' 'libcurl>=8.23.0-r0' \
         'libxml2>=2.13.9-r3'

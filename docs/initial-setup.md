@@ -109,12 +109,12 @@ LLM 設定の詳細は [../django_api/integrations/llm/README.md](../django_api/
 システムプロンプト 1 本と、用途ごとのスキル（本文は Langfuse）を登録します。項目の意味と入力チェックは [Companion の README](../django_api/features/companion/README.md) を参照してください。
 
 1. **サービス設定の `Companion` を有効にする** — 「AI ツール設定 → AI設定 → サービス設定」で、マイグレーション `llm/0013` が `talk` から無効の状態で複製した行に「有効」のチェックを入れます（行がなければ手順 4-2 で作成）
-2. **Langfuse に text プロンプトを作る** — システムプロンプトの `companion-system` と、スキルごとの本文（名前は自由。例: `good-morning`。この名前がそのままスキル名になるので、英小文字・数字・ハイフンの 64 字以内にします）。付けるラベルは [Companion の README](../django_api/features/companion/README.md#langfuse-プロンプトのラベル) の規則に従います（開発と本番で Langfuse を共有しているため）
-3. **システムプロンプトを Prompts に登録する**（手順 4-3）— 登録するのは `companion-system` の 1 本だけです。プロンプト名を `companion-system`（手順 2 のプロンプト名そのもの）にし、ラベルは手順 2 で付けたものにします。スキルの本文は Prompts に登録しません（スキル名と同じ名前のプロンプトを直接引きます）
-4. **スキルを登録する** — 「AI ツール設定 → AI設定 → Agent Skills」（全エージェントで共有するスキルの登録先）から、スキルごとに名前（手順 2 のプロンプト名そのもの）・説明（どんな発話のときに使うか）・ラベル（手順 2 で付けたもの。既定は `production`）・有効を入れて保存します。一覧の名前とラベルが、手順 2 のプロンプトの名前とラベルに合っていることを確かめます
+2. **Langfuse にシステムプロンプトとスキルを作る** — システムプロンプトは text プロンプト（`companion-system`）、スキルは Skills にスキル（`SKILL.md`。手順は frontmatter の後ろの本文に書く）として作ります（名前は自由。例: `good-morning`。この名前がそのままスキル名になるので、英小文字・数字・ハイフンの 64 字以内にします）。`SKILL.md` の frontmatter の `description` には、どんな発話のときに使うスキルかを書きます（モデルはこれを読んでスキルを選ぶ。例: 朝のあいさつ。「おはよう」など）。Skills が画面に出ない Langfuse は、先に更新します。付けるラベルは [Companion の README](../django_api/features/companion/README.md#langfuse-プロンプトのラベル) の規則に従います（開発と本番で Langfuse を共有しているため）
+3. **システムプロンプトを Prompts に登録する**（手順 4-3）— 登録するのは `companion-system` の 1 本だけです。プロンプト名を `companion-system`（手順 2 のプロンプト名そのもの）にし、ラベルは手順 2 で付けたものにします。スキルは Prompts に登録しません（手順 4 で Agent Skills に登録し、スキル名と同じ名前の Langfuse のスキルを直接引きます）
+4. **スキルを登録する** — 「AI ツール設定 → AI設定 → Agent Skills」（全エージェントで共有するスキルの登録先）から、スキルごとに名前（手順 2 のスキル名そのもの）・ラベル（手順 2 で付けたもの。既定は `production`）・有効を入れて保存します。説明は入力しません（保存のときに Langfuse のスキルから取り込みます。「Langfuse から説明を取り込めませんでした」と出たら、名前とラベルが手順 2 と合っているか確かめます）。一覧の名前とラベルが、手順 2 のスキルの名前とラベルに合っていることを確かめます
 5. **Companion 設定を作る** — 「AI ツール設定 → Companion → Companion 設定」から、`システムプロンプト` に手順 3 の `companion-system` を選び、「スキル」で手順 4 のスキルを選んで保存します
 6. **有効にする** — 一覧のアクション「選択した設定を有効にする」を使うか、「有効」にチェックを入れて保存します（有効にできるのは 1 件だけで、ほかは自動で無効になります）
-7. **API で確かめる** — トークン（手順 9 の 4 で取得）を付けて発話を送り、セリフ（`text`）と使ったスキル（`skill`）が返ることを確かめます。503 なら、有効な設定・サービス設定・プロンプトの本文（Langfuse のプロンプト名とラベル）のどれかが足りません（手順 1〜6）。`skill` を指定して 400 なら、そのスキルが設定で選ばれていて、有効かを確かめます（手順 4・5）。ステータスの意味は [Companion の README の「API」](../django_api/features/companion/README.md#api) を参照してください
+7. **API で確かめる** — トークン（手順 9 の 4 で取得）を付けて発話を送り、セリフ（`text`）と使ったスキル（`skill`）が返ることを確かめます。503 なら、有効な設定・サービス設定・システムプロンプトの本文（Langfuse のプロンプト名とラベル）のどれかが足りません（手順 1〜6）。200 で `skill` が `null` のままなら、まず django-api のログに error（`スキルを使えないので、一覧から外します`）が出ていないかを確かめます。出ていれば、そのスキルを Langfuse から取れていません（Langfuse のスキル名とラベルを手順 2・4 と合わせる）。出ていなければ、スキルが設定で選ばれていて、有効かを確かめます（手順 4・5）。どれも合っていれば、モデルがスキルを読み込まなかっただけです（[Companion の README の「スキルの指定と自動選択」](../django_api/features/companion/README.md#スキルの指定と自動選択)）。`skill` を指定して 400 なら、そのスキルが設定で選ばれていて、有効かを確かめます（手順 4・5）。`skill` を指定したときだけ 503 になるなら、そのスキルを Langfuse から取れていません（手順 2・4）。ステータスの意味は [Companion の README の「API」](../django_api/features/companion/README.md#api) を参照してください
 
    ```bash
    curl -X POST http://localhost:8000/companion/run/ \
@@ -124,16 +124,18 @@ LLM 設定の詳細は [../django_api/integrations/llm/README.md](../django_api/
    # => {"text": "おはようございます。...", "skill": "good-morning", "audio_data": null, "audio_format": null}
    ```
 
+> **Note:** スキルの本文を Langfuse の text プロンプトに置いていた版から上げる環境は、デプロイの前に Langfuse の Skills へスキルを作ります（Talk のシーンも同じ）。手順は [LLM の README の「Agent Skills」の Note（text プロンプトからの切り替え）](../django_api/integrations/llm/README.md#agent-skillsagentskill) を参照してください。
+
 ### 5-3. Talk 設定（`TalkSetting`）
 
 フロントの Talk（チャット）で選ぶ設定です。システムプロンプト 1 本と、選べるシーン（本文は Langfuse。Agent Skills に登録）を持ちます。**複数を有効にできます。** 項目の意味は [Talk の README の「Talk 設定」](../django_api/features/talk/README.md#talk-設定talksettingリファレンス) を参照してください。
 
 1. **サービス設定の `Talk` が有効なことを確かめる** — 「AI ツール設定 → AI設定 → サービス設定」の `Talk`（なければ手順 4-2 で作成）
-2. **Langfuse に text プロンプトを作る** — チャットのシステムプロンプト（変数は展開しないので書かない）と、シーンごとの本文（名前は自由。例: `talk-scene-cafe`。この名前がそのままスキル名になるので、英小文字・数字・ハイフンの 64 字以内）。シーンの本文はツールを前提にしません。ラベルの付け方は Companion と同じです（[Companion の README](../django_api/features/companion/README.md#langfuse-プロンプトのラベル)）
+2. **Langfuse にシステムプロンプトとシーンを作る** — チャットのシステムプロンプト（text プロンプト。変数は展開しないので書かない）と、シーンごとのスキル（Skills の `SKILL.md`。名前は自由。例: `talk-scene-cafe`。この名前がそのままスキル名になるので、英小文字・数字・ハイフンの 64 字以内）。シーンの本文はツールを前提にしません。ラベルの付け方は Companion と同じです（[Companion の README](../django_api/features/companion/README.md#langfuse-プロンプトのラベル)）
 3. **システムプロンプトを Prompts に登録する**（手順 4-3）— プロンプト名を手順 2 のプロンプト名そのものにし、ラベルは手順 2 で付けたものにします。シーンの本文は Prompts に登録しません
-4. **シーンを Agent Skills に登録する** — 「AI ツール設定 → AI設定 → Agent Skills」から、名前（手順 2 のプロンプト名そのもの）・説明（フロントの Talk の選択肢に出る、人が読む短い文。例: 「カフェで向かい合って話す場面」）・ラベル・有効を入れて保存します
+4. **シーンを Agent Skills に登録する** — 「AI ツール設定 → AI設定 → Agent Skills」から、名前（手順 2 のスキル名そのもの）・ラベル・有効を入れて保存します。説明（フロントの Talk の選択肢に出る、人が読む短い文。例: 「カフェで向かい合って話す場面」）は、手順 2 の `SKILL.md` の frontmatter の `description` に書いておくと、保存のときに取り込まれます
 5. **Talk 設定を作る** — 「AI ツール設定 → Talk → Talk 設定」から、名前（フロントの選択肢に出る）・システムプロンプト（手順 3）・シーン（手順 4 のスキル。なくてもよい）・音声を入れて保存します。「有効」は既定で ON です
-6. **確かめる** — `GET /talk/settings/`（手順 9 の 5）に設定とシーンが出ることを確かめ、フロントの Talk で設定とシーンを選んで話します。送信が 503 なら、サービス設定 `Talk`・システムプロンプト・シーンの本文（Langfuse のプロンプト名とラベル）のどれかが足りません（手順 1〜4）
+6. **確かめる** — `GET /talk/settings/`（手順 9 の 5）に設定とシーンが出ることを確かめ、フロントの Talk で設定とシーンを選んで話します。送信が 503 なら、サービス設定 `Talk`・システムプロンプト・シーンの本文（Langfuse のプロンプト名・スキル名とラベル）のどれかが足りません（手順 1〜4）
 
 > **Note:** 旧プリセット（旧会話生成設定）で作ったチャットがある環境では、migration `talk/0018` が、使われていたプリセットごとに Talk 設定を自動で作り（名前はプリセットの表示名）、そのチャットを紐づけます。名前を整えたり、使わない設定を無効にしたりしてください（規則は [Talk の README](../django_api/features/talk/README.md#talk-設定talksettingリファレンス)）。プリセットそのものは、その後の `talk/0019` で消えます。
 

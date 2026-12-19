@@ -1,13 +1,30 @@
-"""Langfuse のプロンプトの取得とセッションの伝播."""
+"""Langfuse のプロンプト・スキルの取得とセッションの伝播."""
 
 import logging
+import re
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
-from .exceptions import LangfusePromptError
+from .exceptions import LangfusePromptError, LangfuseSkillError
 
 logger = logging.getLogger(__name__)
+
+# スキルの手順を書くファイル（Agent Skills の規約。スキルのフォルダの直下に置く）
+_SKILL_FILE = "SKILL.md"
+# SKILL.md の先頭の frontmatter（`---` の行で挟んだ YAML）。本文の途中の `---` には合わない
+_FRONTMATTER = re.compile(
+    r"\A---[ \t]*\r?\n(?:.*?\r?\n)?---[ \t]*(?:\r?\n|\Z)", re.DOTALL
+)
+# 取ったスキルを使い回す時間（秒）。SDK のプロンプトのキャッシュの既定に合わせる
+SKILL_CACHE_TTL_SECONDS = 60
+# スキルの取得では、SDK に再試行させない。SDK の既定は 5xx・429 の応答で 2 回まで待って
+# 試し直す（`Retry-After` があれば 1 回に最大 60 秒）ので、リクエストの中で長く待ちうる。
+# 失敗したら、前に取ったものを返すか、その場で例外にする。1 回の取得は SDK のタイムアウト
+# （既定 5 秒。接続・応答待ちなどの段階ごとで、名前解決の待ちは含まない）で打ち切られる
+_SKILL_REQUEST_OPTIONS = {"max_retries": 0}
 
 
 def fetch_text_prompt(
@@ -15,10 +32,9 @@ def fetch_text_prompt(
 ) -> str:
     """Langfuse の Text 型プロンプトを名前とラベルで取り、本文を返す.
 
-    プロジェクトで Langfuse のプロンプトを取る唯一の経路（Prompts のプロンプトは
-    `integrations.llm.prompts.resolve_prompt_text`、スキルの本文は
-    `integrations.llm.skills.resolve_skill_body` が使う）。フォールバックはなく、取れなければ
-    例外にする。`variables` を渡すと、本文の `{{x}}` を SDK の compile で展開する（値は str に
+    プロジェクトで Langfuse のプロンプトを取る唯一の経路（Prompts のプロンプトの
+    `integrations.llm.prompts.resolve_prompt_text` が使う。スキルの本文は `fetch_skill`）。
+    フォールバックはなく、取れなければ例外にする。`variables` を渡すと、本文の `{{x}}` を SDK の compile で展開する（値は str に
     する。渡していない変数の `{{x}}` は残る）。None（既定）なら展開せず、本文をそのまま返す。
 
     SDK 自身のプロンプトキャッシュの挙動は変えない。TTL（既定 60 秒）を過ぎた
@@ -67,6 +83,149 @@ def fetch_text_prompt(
     if variables is None:
         return prompt.prompt
     return prompt.compile(**variables)
+
+
+@dataclass(frozen=True)
+class LangfuseSkill:
+    """Langfuse から取ったスキルの版.
+
+    Attributes:
+        name: スキル名
+        version: 版の番号
+        description: スキルの説明（SKILL.md の frontmatter の description）
+        body: SKILL.md の本文（frontmatter と前後の空白を除いたもの。空のこともある）
+    """
+
+    name: str
+    version: int
+    description: str
+    body: str
+
+
+# (スキル名, ラベル) → (取った時刻, スキル)。SDK はスキルをキャッシュしないので、ここで持つ
+_skill_cache: dict[tuple[str, str], tuple[float, LangfuseSkill]] = {}
+
+
+def clear_skill_cache() -> None:
+    """取ったスキルのキャッシュを空にする（テスト用）."""
+    _skill_cache.clear()
+
+
+def fetch_skill(name: str, *, label: str, fresh: bool = False) -> LangfuseSkill:
+    """Langfuse のスキルを名前とラベルで取り、SKILL.md の本文と説明を返す.
+
+    プロジェクトで Langfuse のスキルを取る唯一の経路（実行の経路は
+    `integrations.llm.skills.resolve_skill`、admin の説明の取り込みは `fresh=True` で使う）。
+    フォールバックはなく、取れなければ例外にする。付属ファイル（SKILL.md 以外）は読まない。
+
+    取ったスキルはプロセス内に `SKILL_CACHE_TTL_SECONDS` 秒だけ持つ。過ぎたらその場で
+    取り直し、取り直しに失敗したら warning を出して前に取ったものを返す。失敗した後は、
+    次の `SKILL_CACHE_TTL_SECONDS` 秒が過ぎるまで取り直さない（Langfuse に届かない間、
+    呼ばれるたびに待たない）。そのラベルの版が見つからなくなったときだけは、前のものを
+    返さずに忘れる。例外になるのは、キャッシュにまだ無いとき（初回や、忘れた後）の失敗。
+    SDK には再試行させないので、1 回の取得は SDK のタイムアウト（既定 5 秒。接続・応答待ち
+    などの段階ごと）で打ち切られる。
+
+    `fresh=True` は、Langfuse のいまの内容が要るとき用（直した直後の取り込みなど）。期限内
+    でも取り直し、失敗したら前に取ったものを返さずに例外にする。取れたものはキャッシュに
+    入れ、失敗しても前に取ったものは忘れない（版が見つからないときを除く）。
+
+    Langfuse と通信する同期関数なので、イベントループの外で呼ぶ。
+
+    Args:
+        name: Langfuse 上のスキル名
+        label: 取得するラベル（production / staging など）
+        fresh: True なら、前に取ったものを使わずに取り直す
+
+    Returns:
+        スキルの版（本文は空のこともある。空かどうかは呼び出し側が判断する）
+
+    Raises:
+        LangfuseSkillError: langfuse を import できない・Langfuse に届かない・そのラベルの
+            版がない・SKILL.md の本文が返らないとき。取得の失敗は元の例外を __cause__ に持つ。
+    """
+    key = (name, label)
+    cached = None if fresh else _skill_cache.get(key)
+    if cached is not None and _now() - cached[0] < SKILL_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    try:
+        skill = _read_skill(name, label)
+    except Exception as exc:
+        not_found = _is_not_found(exc)
+        if not_found:
+            _skill_cache.pop(key, None)
+        elif cached is not None:
+            logger.warning(
+                "Langfuseスキルの取り直しに失敗（前に取った版を使います）: %s (label=%s)",
+                name,
+                label,
+                exc_info=True,
+            )
+            # 失敗も覚える。次に取り直すのは、いまから TTL の後。応答を待つ間にほかの
+            # 呼び出しが入れ直していたら（新しい版かもしれない）、それには触らない
+            if _skill_cache.get(key) is cached:
+                _skill_cache[key] = (_now(), cached[1])
+            return cached[1]
+        if isinstance(exc, LangfuseSkillError):
+            raise
+        if not_found:
+            # 登録の誤り（名前・ラベルの違い）なので、スタックは付けない
+            logger.warning(
+                "Langfuse にスキルの版がありません: %s (label=%s)", name, label
+            )
+        else:
+            logger.warning(
+                "Langfuseスキル取得失敗: %s (label=%s)", name, label, exc_info=True
+            )
+        raise LangfuseSkillError(
+            f"Langfuse からスキルを取得できませんでした: {name} (label={label})"
+        ) from exc
+
+    _skill_cache[key] = (_now(), skill)
+    return skill
+
+
+def _now() -> float:
+    """キャッシュの期限を数える時計（秒。単調増加）."""
+    return time.monotonic()
+
+
+def _is_not_found(exc: Exception) -> bool:
+    """Langfuse が「見つからない」と答えた例外かを返す（langfuse を import できなければ False）."""
+    try:
+        from langfuse.api import NotFoundError
+    except ImportError:
+        return False
+    return isinstance(exc, NotFoundError)
+
+
+def _read_skill(name: str, label: str) -> LangfuseSkill:
+    """Langfuse からスキルの版を取り、SKILL.md の frontmatter を除いて返す（キャッシュしない）."""
+    from langfuse import get_client
+
+    version = get_client().api.skills.get(
+        name,
+        label=label,
+        include_content=True,
+        request_options=_SKILL_REQUEST_OPTIONS,
+    )
+    content = next(
+        (file.content for file in version.files if file.path == _SKILL_FILE), None
+    )
+    if content is None:
+        logger.warning(
+            "スキルに %s の本文がありません: %s (label=%s)", _SKILL_FILE, name, label
+        )
+        raise LangfuseSkillError(
+            f"スキルに {_SKILL_FILE} の本文がありません: {name} (label={label})"
+        )
+    return LangfuseSkill(
+        name=version.name,
+        version=version.version,
+        description=version.description,
+        body=_FRONTMATTER.sub("", content, count=1).strip(),
+    )
 
 
 @contextmanager

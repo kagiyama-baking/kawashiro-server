@@ -733,7 +733,9 @@ class TestOrchestrator:
         orchestrator_llm.enqueue(tool_calls("detective_investigate"), "結論")
         client = MagicMock()
         # プロンプトは、差し替えたクライアントからも Langfuse の代役の本文を取る
-        client.get_prompt.side_effect = FakeLangfuse(hn_langfuse_prompts).get_prompt
+        client.get_prompt.side_effect = FakeLangfuse(
+            prompts=hn_langfuse_prompts
+        ).get_prompt
 
         with patch("langfuse.get_client", return_value=client):
             orchestrator.investigate(thread)

@@ -30,6 +30,7 @@ from tests.fixtures.prompt_migrations import (
     ALL_MIGRATIONS,
     BEFORE_MOVE,
     HN_PROMPT_FIELDS,
+    LATER_LLM_MIGRATIONS,
     LLM_BEFORE_MOVE,
     MOVE,
     ROLLBACK,
@@ -490,6 +491,9 @@ def test_rolling_back_app_before_move_also_unapplies_all_six_migrations(target):
 
 @pytest.mark.integration
 @pytest.mark.django_db
-def test_rolling_back_to_llm_config_0017_unapplies_exactly_six_migrations():
-    """戻し方（`migrate llm_config 0017`）で外れるのはプロンプトの 6 本だけ（Talk 設定などは残る）."""
-    assert _rolled_back(ROLLBACK) == ALL_MIGRATIONS
+def test_rolling_back_to_llm_config_0017_unapplies_only_prompt_and_later_llm_migrations():
+    """戻し方（`migrate llm_config 0017`）で外れるのは、プロンプトの 6 本と、その後の llm_config の migration だけ.
+
+    Talk 設定などは残る。
+    """
+    assert _rolled_back(ROLLBACK) == ALL_MIGRATIONS | LATER_LLM_MIGRATIONS
