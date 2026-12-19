@@ -9,8 +9,13 @@ ENV PYTHONUNBUFFERED=1
 # OpenSSLパッケージを明示的にアップグレード（CVE-2025-15467, CVE-2025-69419対応）
 # zlibを明示的にアップグレード（CVE-2026-22184対応）
 # curl/libcurlは修正版以上を必須にする（CVE-2026-92392対応。未提供ならビルドを失敗させる）
-# sqlite-libsも修正版以上を必須にする（CVE-2026-119586 ほか。未提供ならビルドを失敗させる）
-# busybox / busybox-binsh / ssl_clientも修正版以上を必須にする（CVE-2026-124747対応。未提供ならビルドを失敗させる）
+# sqlite-libsも修正版以上を必須にする（Security Scan で HIGH 3件。未提供ならビルドを失敗させる）
+# 次の修正版は、Alpine の aarch64 にまだ出ていないので必須にしない（必須にすると multi-arch の
+# ビルドが arm64 で落ち、ほかの修正もリリースできなくなる）。下の apk upgrade がビルドのたびに
+# その時点の最新版を入れるので、公開された後の最初のビルドで入る:
+#   - sqlite-libs 3.54.1-r1（CVE-2026-119586 ほか。aarch64 は 3.54.1-r0 まで）
+#   - busybox / busybox-binsh / ssl_client 1.38.0-r12（CVE-2026-124747。aarch64 は 1.38.0-r9 まで）
+# 最低版を足すときは、x86_64 と aarch64 の両方のリポジトリに出ていることを先に確かめる
 # ビルド時に --no-cache-filter=base を指定すると常に最新パッケージを取得
 RUN apk update && \
     apk upgrade --no-cache && \
@@ -19,10 +24,7 @@ RUN apk update && \
         tzdata \
         'curl>=8.23.0-r0' \
         'libcurl>=8.23.0-r0' \
-        'sqlite-libs>=3.54.1-r1' \
-        'busybox>=1.38.0-r12' \
-        'busybox-binsh>=1.38.0-r12' \
-        'ssl_client>=1.38.0-r12' \
+        'sqlite-libs>=3.54.1-r0' \
         libheif \
         libpq \
         libcrypto3 \
