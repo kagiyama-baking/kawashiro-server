@@ -36,6 +36,8 @@ RENAME = ("llm_config", "0019_prompt_name_is_langfuse_prompt_name")
 BEFORE_RENAME = [MOVE, DELETE_OLD]
 AFTER_RENAME = [RENAME]
 ALL_MIGRATIONS = {*MOVE_MIGRATIONS, RENAME}
+# 0019 より後の llm_config の migration（プロンプトの移行ではないが、0017 へ戻すと一緒に外れる）
+LATER_LLM_MIGRATIONS = {("llm_config", "0020_agent_skill_reads_langfuse_skill")}
 # 0019 が付け替えの途中に使う一時の名前の接頭辞
 TEMPORARY_PREFIX = "__llm_config_0019__/"
 

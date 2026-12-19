@@ -11,7 +11,7 @@ from pydantic_ai.models import override_allow_model_requests
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from tests.fixtures.langfuse import FakeLangfuse
+from tests.fixtures.langfuse import FakeLangfuse, LangfuseHttp
 from tests.fixtures.llm import FakeLiteLLM
 
 # 開発者の .env に Langfuse キーがあってもテストからトレースを送らない。
@@ -58,26 +58,67 @@ def fake_litellm(mocker):
         yield install
 
 
+@pytest.fixture(autouse=True)
+def _empty_langfuse_skill_cache():
+    """取ったスキルのキャッシュ（プロセス内）を、テストの前後で空にする."""
+    from integrations.langfuse import client
+
+    client.clear_skill_cache()
+    yield
+    client.clear_skill_cache()
+
+
 @pytest.fixture
-def langfuse_prompts():
+def fake_langfuse():
+    """Langfuse のクライアントの代役（プロンプトとスキル。使ったテストは Langfuse へ出ない）."""
+    fake = FakeLangfuse()
+    with patch("langfuse.get_client", return_value=fake):
+        yield fake
+
+
+@pytest.fixture
+def langfuse_prompts(fake_langfuse):
     """Langfuse の text プロンプトの代役（`(プロンプト名, ラベル) → 本文` の dict）.
 
     使ったテストは Langfuse へ出ない。本文を返させたいテストは dict に入れる。
     入れていない名前・ラベルは SDK と同じく NotFoundError で取得に失敗する。
     companion のテストでは autouse（tests/features/companion/conftest.py）。
     """
-    prompts: dict[tuple[str, str], str] = {}
-    with patch("langfuse.get_client", return_value=FakeLangfuse(prompts)):
-        yield prompts
+    return fake_langfuse.prompts
 
 
 @pytest.fixture
-def langfuse_unreachable(langfuse_prompts):
-    """Langfuse に届かない（クライアントを用意できない。入れた本文も返らない）."""
-    with patch(
-        "langfuse.get_client", side_effect=ConnectionError("Langfuse に届きません")
+def langfuse_skills(fake_langfuse):
+    """Langfuse のスキルの代役（`(スキル名, ラベル) → SKILL.md の本文` の dict）.
+
+    `langfuse_prompts` と同じ代役のクライアントを使う。入れた本文には代役が frontmatter を
+    付ける（`---` で始まる値は、そのまま SKILL.md の内容になる）。入れていない名前・ラベルは
+    SDK と同じく NotFoundError で取得に失敗する。
+    companion のテストでは autouse（tests/features/companion/conftest.py）。
+    """
+    return fake_langfuse.skills
+
+
+@pytest.fixture
+def langfuse_unreachable(fake_langfuse):
+    """Langfuse に届かない（取得が SDK と同じ httpx の接続の例外になる。入れた本文も返らない）."""
+    fake_langfuse.unreachable = True
+
+
+@pytest.fixture
+def langfuse_http():
+    """Langfuse の HTTP 層だけの代役（SDK の実物の `api` クライアントを通す）.
+
+    送る内容・応答の解釈・SDK の再試行を確かめるテストで使う（`requests` に送ったリクエスト、
+    `respond` に応答を返す関数）。SDK が再試行の前に入れる待ちは 0 秒にする（SDK の中だけを
+    差し替える。プロセス全体の `time.sleep` には触らない）。
+    """
+    fake = LangfuseHttp()
+    with (
+        patch("langfuse.get_client", return_value=fake),
+        patch("langfuse.api.core.http_client._retry_timeout", return_value=0),
     ):
-        yield
+        yield fake
 
 
 @pytest.fixture

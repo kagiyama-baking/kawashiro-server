@@ -1,18 +1,40 @@
-"""Agent Skills（AgentSkill）の本文の取得（全エージェント共通）."""
+"""Agent Skills（AgentSkill）の説明と本文の取得（全エージェント共通）."""
 
-from integrations.langfuse.client import fetch_text_prompt
-from integrations.langfuse.exceptions import LangfusePromptError, PromptUnavailableError
+from integrations.langfuse.client import LangfuseSkill, fetch_skill
+from integrations.langfuse.exceptions import LangfuseSkillError, PromptUnavailableError
 
 from .models import AgentSkill
 
 
-def resolve_skill_body(skill: AgentSkill) -> str:
-    """スキルの本文を Langfuse から取り、取れないか空なら例外にする.
+def resolve_skill(skill: AgentSkill) -> LangfuseSkill:
+    """スキルの説明と本文を Langfuse のスキルから取り、取れないか本文が空なら例外にする.
 
-    スキル名と同じ名前の Langfuse の text プロンプトを、スキルのラベルで取る。フォールバックは
-    ない。変数は展開しない。SDK のキャッシュ（既定 60 秒。取り直しに失敗したら期限切れの
-    本文を返す）はそのまま使う。
-    Langfuse と通信する同期関数なので、イベントループの外で呼ぶ。
+    スキル名と同じ名前の Langfuse のスキル（Skills）を、スキルのラベルで取る。説明は
+    SKILL.md の frontmatter の description、本文は frontmatter を除いたもの。フォールバックは
+    ない。変数は展開しない。取ったスキルは `fetch_skill` がプロセス内に 60 秒持つ（取り直しに
+    失敗したら前のものを返す）。Langfuse と通信する同期関数なので、イベントループの外で呼ぶ。
+
+    Args:
+        skill: 取るスキル
+
+    Returns:
+        Langfuse のスキルの版（本文は前後の空白を除いたもので、空ではない）
+
+    Raises:
+        PromptUnavailableError: 取れない場合（元の LangfuseSkillError を `__cause__` に
+            持つ）か、本文が空（空白だけ）の場合
+    """
+    try:
+        resolved = fetch_skill(skill.name, label=skill.label)
+    except LangfuseSkillError as exc:
+        raise PromptUnavailableError(skill.name, reason=str(exc)) from exc
+    if not resolved.body:
+        raise PromptUnavailableError(skill.name, reason="本文が空です")
+    return resolved
+
+
+def resolve_skill_body(skill: AgentSkill) -> str:
+    """スキルの本文を Langfuse のスキルから取る（`resolve_skill` の本文だけを返す）.
 
     Args:
         skill: 本文を取るスキル
@@ -21,14 +43,6 @@ def resolve_skill_body(skill: AgentSkill) -> str:
         前後の空白を除いた本文
 
     Raises:
-        PromptUnavailableError: 取れない場合（元の LangfusePromptError を `__cause__` に
-            持つ）か、本文が空（空白だけ）の場合
+        PromptUnavailableError: 取れない場合か、本文が空（空白だけ）の場合
     """
-    try:
-        text = fetch_text_prompt(skill.name, label=skill.label)
-    except LangfusePromptError as exc:
-        raise PromptUnavailableError(skill.name, reason=str(exc)) from exc
-    text = text.strip()
-    if not text:
-        raise PromptUnavailableError(skill.name, reason="本文が空です")
-    return text
+    return resolve_skill(skill).body

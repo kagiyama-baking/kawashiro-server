@@ -17,7 +17,7 @@ from tests.fixtures.llm import LiteLLMStreamBody, litellm_stream, stream_of
 from tests.fixtures.sse import SEPARATE_DELTAS
 
 SYSTEM_PROMPT = "あなたは親切なアシスタントです。"
-# シーン（スキル）の本文を置く Langfuse のプロンプト名（スキル名そのもの）
+# シーン（スキル）の本文を置く Langfuse のスキルの名前（スキル名そのもの）
 SCENE_NAME = "talk-scene-cafe"
 SCENE_BODY = "カフェで向かい合って、ゆっくり話している。"
 
@@ -37,9 +37,9 @@ def chat_setting(db, langfuse_prompts):
 
 
 @pytest.fixture
-def scene(langfuse_prompts):
-    """本文を Langfuse（staging）に置いたシーン."""
-    langfuse_prompts[(SCENE_NAME, "staging")] = f"\n  {SCENE_BODY}\n"
+def scene(langfuse_skills):
+    """本文を Langfuse のスキル（staging）に置いたシーン."""
+    langfuse_skills[(SCENE_NAME, "staging")] = f"\n  {SCENE_BODY}\n"
     return AgentSkillFactory(name=SCENE_NAME, label="staging")
 
 
@@ -73,12 +73,12 @@ class TestPrepareChatPrompt:
         assert prompt == f"{SYSTEM_PROMPT}\n\n# シーン設定\n\n{SCENE_BODY}"
 
     def test_prepare_chat_prompt_does_not_expand_variables(
-        self, talk_llm_settings, langfuse_prompts
+        self, talk_llm_settings, langfuse_prompts, langfuse_skills
     ):
         """システムプロンプトとシーンの変数は展開しない（外部のデータを取りに行かない）."""
         langfuse_prompts[("talk-vars-system", "production")] = "現在時刻: {{datetime}}"
         ref = PromptFactory(name="talk-vars-system")
-        langfuse_prompts[(SCENE_NAME, "staging")] = "天気: {{weather}}"
+        langfuse_skills[(SCENE_NAME, "staging")] = "天気: {{weather}}"
 
         prompt = TalkService().prepare_chat_prompt(
             TalkSettingFactory(system_prompt=ref),

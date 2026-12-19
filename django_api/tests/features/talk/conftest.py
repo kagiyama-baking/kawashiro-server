@@ -57,8 +57,8 @@ def media_root(settings, tmp_path):
 def chat_turn_env(media_root, langfuse_prompts):
     """Langfuse を代役にする（スロットルの計数は `tests/conftest.py` が毎回空にする）.
 
-    システムプロンプト（`system_prompt`）とシーンの本文は、`langfuse_prompts` に
-    入れたものだけを返す。
+    システムプロンプト（`system_prompt`）は、`langfuse_prompts` に入れたものだけを返す
+    （シーンの本文は `langfuse_skills`）。
     """
     return langfuse_prompts
 
@@ -114,9 +114,9 @@ SCENE_BODY = "カフェで向かい合って、ゆっくり話している。"
 
 
 @pytest.fixture
-def scene(talk_setting, chat_turn_env):
-    """Talk 設定で選んだシーン（本文は Langfuse の staging にある）."""
-    chat_turn_env[(SCENE_NAME, "staging")] = SCENE_BODY
+def scene(talk_setting, chat_turn_env, langfuse_skills):
+    """Talk 設定で選んだシーン（本文は Langfuse のスキルの staging にある）."""
+    langfuse_skills[(SCENE_NAME, "staging")] = SCENE_BODY
     skill = AgentSkillFactory(name=SCENE_NAME, label="staging")
     talk_setting.skills.add(skill)
     return skill

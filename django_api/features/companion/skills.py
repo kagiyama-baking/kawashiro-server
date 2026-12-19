@@ -2,17 +2,18 @@
 
 PydanticAI の on-demand capability を使う。モデルにはスキル名と説明の一覧（カタログ）だけを
 見せ、モデルが組み込みの `load_capability` ツールで読み込んだスキルの本文だけを、その後の
-リクエストに system として入れる。本文は読み込まれたときに、スキル名と同じ名前の Langfuse の
-text プロンプトをスキルのラベルで取り（`integrations.llm.skills.resolve_skill_body`。
-フォールバックはない）、1 回の実行で 1 回だけ取る。
+リクエストに system として入れる。説明と本文は、capability を組み立てるときに、スキル名と
+同じ名前の Langfuse のスキル（Skills）の SKILL.md からスキルのラベルで取る
+（`integrations.llm.skills.resolve_skill`。フォールバックはない）。取れないか本文が空の
+スキルは、error ログを出して一覧から外す。
 
 スキルを指定した実行では capability を使わず、本文を実行の指示の末尾に足す
 （`skill_instructions`）。
 """
 
+import logging
 from collections.abc import Sequence
 
-from asgiref.sync import sync_to_async
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import (
     LoadCapabilityCallPart,
@@ -20,10 +21,13 @@ from pydantic_ai.messages import (
     ModelMessage,
 )
 
+from integrations.langfuse.exceptions import PromptUnavailableError
 from integrations.llm.models import AgentSkill
-from integrations.llm.skills import resolve_skill_body
+from integrations.llm.skills import resolve_skill, resolve_skill_body
 
 from .agent import CompanionDeps
+
+logger = logging.getLogger(__name__)
 
 # スキルを指定した実行で、本文の前に置く見出し
 _SKILL_SECTION_HEADING = "# 今回の手順"
@@ -53,38 +57,35 @@ def build_skill_capabilities(
 ) -> list[Capability[CompanionDeps]]:
     """スキルを、モデルが読み込むまで本文を送らない capability にする（並びはそのまま）.
 
-    本文は capability ごとに覚えるので、実行ごとに組み立てて渡す（使い回すと前の実行で
-    取った本文のままになる）。
+    説明と本文は、ここで Langfuse のスキルから取る（スキルごとに 1 回。実行の途中では取りに
+    行かない）。取れないか本文が空のスキルは、error ログを出して外し、残りのスキルで続ける
+    （1 件の登録の誤りで実行ごと止めない）。capability は取った本文を持つので、実行ごとに
+    組み立てて渡す（使い回すと前の実行で取った本文のままになる）。
+    Langfuse と通信する同期関数なので、イベントループの外で呼ぶ。
 
     Args:
         skills: 使うスキル（有効なものだけを、カタログに載せたい順で渡す）
 
     Returns:
-        スキルごとの capability（id はスキル名、カタログの説明はスキルの説明）
+        使えるスキルごとの capability（id はスキル名、カタログの説明は SKILL.md の
+        frontmatter の description）
     """
-    return [_skill_capability(skill) for skill in skills]
-
-
-def _skill_capability(skill: AgentSkill) -> Capability[CompanionDeps]:
-    """1 つのスキルを遅延 capability にする."""
-    body: str | None = None
-
-    async def instructions() -> str:
-        # 読み込まれるまでは呼ばれず、読み込まれた後はリクエストのたびに呼ばれるので、
-        # 取るのは最初の 1 回だけにする。同期の関数は PydanticAI が別スレッドで動かすので、
-        # async にして `sync_to_async` で呼び出し元のスレッド（システムプロンプトを解決した
-        # スレッド）に戻して取る
-        nonlocal body
-        if body is None:
-            body = await sync_to_async(resolve_skill_body)(skill)
-        return body
-
-    return Capability(
-        id=skill.name,
-        description=skill.description,
-        instructions=instructions,
-        defer_loading=True,
-    )
+    capabilities: list[Capability[CompanionDeps]] = []
+    for skill in skills:
+        try:
+            resolved = resolve_skill(skill)
+        except PromptUnavailableError as exc:
+            logger.error("スキルを使えないので、一覧から外します: %s", exc)
+            continue
+        capabilities.append(
+            Capability(
+                id=skill.name,
+                description=resolved.description or None,
+                instructions=resolved.body,
+                defer_loading=True,
+            )
+        )
+    return capabilities
 
 
 def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:

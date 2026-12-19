@@ -191,10 +191,11 @@ class AgentSkill(models.Model):
     """エージェントのスキル（Agent Skills。用途ごとの手順）.
 
     全エージェントで共有する（Companion 設定が使うスキルを `CompanionConfig.skills` で、
-    Talk 設定が選べるシーンを `TalkSetting.skills` で選ぶ）。Companion では名前と説明が
-    モデルに見せる一覧になり、Talk では説明がフロントの選択肢になる。本文はそのスキルを
-    使うときだけ、スキル名と同じ名前の Langfuse の text プロンプトを `label` で取る
-    （フォールバックはない）。
+    Talk 設定が選べるシーンを `TalkSetting.skills` で選ぶ）。説明と本文の正は、スキル名と
+    同じ名前の Langfuse のスキル（Skills）の SKILL.md（`label` の版。フォールバックはない）。
+    Companion では、実行のたびに Langfuse から取った説明がモデルに見せる一覧になる。
+    `description` は管理画面で保存したときに取り込む写しで、Talk のフロントの選択肢と
+    管理画面の表示に使う。
     """
 
     name = models.CharField(
@@ -214,24 +215,27 @@ class AgentSkill(models.Model):
         # help_text は管理画面で HTML として出るので、山かっこを書かない
         help_text=(
             "英小文字・数字・ハイフン（例: good-morning）、64 字以内。"
-            "先頭・末尾・連続のハイフンは使えない。名前は、本文を読む Langfuse の text "
-            "プロンプトの名前そのもの（版はラベルで選ぶ）なので、名前を変えると本文を読む先も"
+            "先頭・末尾・連続のハイフンは使えない。名前は、本文（SKILL.md）を読む Langfuse の"
+            "スキルの名前そのもの（版はラベルで選ぶ）なので、名前を変えると本文を読む先も"
             "変わる"
         ),
     )
     description = models.CharField(
         "説明",
         max_length=1024,
+        blank=True,
+        default="",
         help_text=(
-            "どんな発話のときに使うスキルか（例: 朝のあいさつ。「おはよう」など）。"
-            "モデルはこの説明を読んで使うスキルを選ぶ。1024 字以内"
+            "Langfuse のスキルの説明（SKILL.md の frontmatter の description）の写し。"
+            "保存したときに取り込む（直すときは Langfuse で直して、保存し直す）。"
+            "Talk のシーンの選択肢に出る"
         ),
     )
     label = models.CharField(
         "ラベル",
         max_length=50,
         default="production",
-        help_text="本文を取る Langfuse のプロンプトのラベル（staging / production）",
+        help_text="本文を取る Langfuse のスキルのラベル（staging / production）",
     )
     is_enabled = models.BooleanField(
         "有効",

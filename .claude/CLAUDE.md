@@ -16,7 +16,7 @@ kawashiro-server/
 │   ├── health/              # ヘルスチェック（ミドルウェア方式、ALLOWED_HOSTS検証前に応答）
 │   ├── integrations/        # 外部サービス連携
 │   │   ├── llm/             # LiteLLM Proxy経由のPydanticAI実行基盤・接続設定・全エージェント共有のプロンプト（Prompts）とスキル（Agent Skills）。admin のグループ「AI設定」
-│   │   ├── langfuse/        # Langfuse 連携（プロンプトの取得・セッションの伝播）。モデルなし（migration の履歴のために残す）
+│   │   ├── langfuse/        # Langfuse 連携（プロンプトとスキルの取得・セッションの伝播）。モデルなし（migration の履歴のために残す）
 │   │   ├── msgraph/         # Microsoft Graph API設定・クライアント（証明書認証）
 │   │   ├── onedrive/        # OneDrive連携API
 │   │   ├── outlook/         # Outlook Calendar連携API
@@ -62,11 +62,11 @@ kawashiro-server/
 | 初期セットアップ（createsuperuser → admin 投入順 → 定期タスク登録） | `docs/initial-setup.md` |
 | Claude Code の定期実行のループ（daily-triage・handle-request）の予定タスクの設定・依頼の書き方・dry-run・判定の読み方 | `docs/loops.md`（手順の正は `.claude/loops/` と `.claude/skills/run-loop/SKILL.md`） |
 | API 一覧（アプリ × エンドポイント）・管理画面ガイド | `django_api/README.md` |
-| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
+| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・Langfuse のプロンプトとスキルの取得（キャッシュ・取れないときの扱い）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
 | Talk 設定（TalkSetting）・チャットセッション仕様（SSE のイベント・失敗と停止の挙動） | `django_api/features/talk/README.md` |
 | メディア変換の制限値 | `django_api/features/media/README.md` |
 | HN Agent アーキテクチャ・プロンプト変数・Celery タスク | `django_api/features/hn_agent/README.md` |
-| Companion の設定モデル（CompanionConfig）・スキルの本文の取得・ツールの契約・実行の流れ・API（エラー・回数制限）・Langfuse プロンプトのラベル | `django_api/features/companion/README.md` |
+| Companion の設定モデル（CompanionConfig）・スキルの一覧と読み込み（取れないスキルの扱い）・ツールの契約・実行の流れ・API（エラー・回数制限）・Langfuse プロンプトのラベル | `django_api/features/companion/README.md` |
 | 気象庁天気予報クライアント | `django_api/integrations/weather/README.md` |
 | 音声合成 API・モデル配置・CPU/GPU 切替 | `sbv2_api/README.md` |
 | フロントエンド画面・開発コマンド | `frontend/README.md` |
@@ -173,7 +173,8 @@ django_api/tests/
 ├── conftest.py              # 共通フィクスチャ（APIClient, User, Token等）+ 実 LLM・Langfuse へのガード
 ├── fixtures/
 │   ├── factories.py         # factory-boy ファクトリ（UserFactory等）
-│   ├── langfuse.py          # Langfuse のプロンプトの取得の代役（FakeLangfuse）
+│   ├── langfuse.py          # Langfuse のプロンプトとスキルの取得の代役（FakeLangfuse）と、HTTP 層だけの代役（LangfuseHttp）
+│   ├── langfuse_skill_version.json  # 本物の Langfuse から取ったスキルの版の応答（確認用のスキル。ID は伏せた）
 │   ├── llm.py               # LLM の代役（ScriptedLLM）
 │   ├── migrations.py        # migration のテストのヘルパ（DB に当たっている時点のモデルを引く）
 │   ├── prompt_migrations.py # プロンプト（Prompt）の migration のテストの時点・ヘルパ（フィクスチャは integrations/llm/conftest.py）
@@ -238,7 +239,9 @@ def test_user_login_with_invalid_password_raises_error():
 | `ms_graph_client`             | OneDrive MSGraphClientモック       |
 | `fake_litellm`                | LiteLLM の HTTP 層の代役           |
 | `langfuse_prompts`            | Langfuse の text プロンプトの代役（`(プロンプト名, ラベル) → 本文` の dict。companion では autouse。HN Agent では 8 本の本文を入れた `hn_langfuse_prompts` が autouse） |
-| `langfuse_unreachable`        | Langfuse に届かない状態（`langfuse_prompts` の上に重ねる） |
+| `langfuse_skills`             | Langfuse のスキルの代役（`(スキル名, ラベル) → SKILL.md の本文` の dict。`langfuse_prompts` と同じ代役のクライアント（`fake_langfuse`）を使う。companion では autouse） |
+| `langfuse_unreachable`        | Langfuse に届かない状態（`fake_langfuse` の取得が、SDK と同じ httpx の接続の例外になる） |
+| `langfuse_http`               | Langfuse の HTTP 層だけの代役（SDK の実物の `api` クライアントを通す。`requests` に送ったリクエスト、`respond` に応答を返す関数） |
 | `admin_site_client`           | 管理画面にスーパーユーザーでログインしたクライアント（`_static_storage_without_manifest` を使う） |
 | `_static_storage_without_manifest` | 静的ファイルを manifest なしの保存先にする（collectstatic なしで管理画面を描画できる） |
 
@@ -276,7 +279,9 @@ llm.requests[1].system_prompts  # system の本文の並び（指示の各部分
 
 ストリーミングの流し方は、`ScriptedLLM` では `stream_of("途中", hang=True)`（`gap` / `raises` も指定できる）、`fake_litellm` では `litellm_stream(...)` / `LiteLLMStreamBody` で指定します。切断は `response.close()` で再現します（`tests/fixtures/sse.py` の `SSEReader.disconnect`）。
 
-Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。Langfuse に届かない状態は `langfuse_unreachable` で再現します。
+Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。スキル（Agent Skills）の本文は、同じく `langfuse_skills` の `(スキル名, ラベル) → SKILL.md の本文` の dict に入れます（代役が frontmatter を付けて返す。`---` で始まる値は、そのまま `SKILL.md` の内容になる）。取ったスキルのキャッシュ（`integrations/langfuse/client.py`。プロセス内）は、`tests/conftest.py` がテストの前後で空にします。Langfuse に届かない状態は `langfuse_unreachable` で再現します（テストの途中から届かなくするときは `fake_langfuse.unreachable = True`）。スキルの版の番号は `fake_langfuse.skill_versions` の `(スキル名, ラベル) → 版` に入れます（入れなければ 1）。
+
+`FakeLangfuse` は SDK の応答の解釈を通りません。スキルの取得で送る内容・応答の解釈・SDK の再試行を確かめるテストでは `langfuse_http` を使います。本物の Langfuse から取った応答は `tests/fixtures/langfuse.py` の `recorded_skill_version()` で読めます。
 
 ## コーディング規約
 

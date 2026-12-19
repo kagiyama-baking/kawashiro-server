@@ -143,10 +143,10 @@ class TestPreValidationStaysHttp:
         assert session.messages.count() == 0
 
     def test_unavailable_scene_body_returns_503(
-        self, talk_llm_settings, auth_client, scene_session, scene, chat_turn_env
+        self, talk_llm_settings, auth_client, scene_session, scene, langfuse_skills
     ):
         """シーンの本文を Langfuse から取れなければ 503（シーンなしで話さない）."""
-        del chat_turn_env[(scene.name, scene.label)]
+        del langfuse_skills[(scene.name, scene.label)]
 
         response = self._post(auth_client, scene_session.id)
 
@@ -275,13 +275,13 @@ class TestSceneInstructions:
     """シーンの本文は、システムプロンプトの後ろの「# シーン設定」の節として渡す."""
 
     def test_scene_body_is_sent_after_system_prompt(
-        self, chat_llm, title_llm, auth_client, scene_session, scene, chat_turn_env
+        self, chat_llm, title_llm, auth_client, scene_session, scene, langfuse_skills
     ):
         chat_llm.enqueue("こんにちは")
 
         send_sse(auth_client, scene_session.id).read_all()
 
-        body = chat_turn_env[(scene.name, scene.label)]
+        body = langfuse_skills[(scene.name, scene.label)]
         assert chat_llm.requests[0].instructions == (
             f"あなたは親切な AI です。\n\n# シーン設定\n\n{body}"
         )

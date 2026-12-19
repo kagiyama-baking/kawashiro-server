@@ -1,7 +1,10 @@
 """AI設定（LLM設定・サービス設定・Prompts・Agent Skills）の管理画面."""
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
+
+from integrations.langfuse.client import fetch_skill
+from integrations.langfuse.exceptions import LangfuseSkillError
 
 from .models import AgentSkill, LLMProviderConfig, LLMServiceConfig, Prompt
 
@@ -170,23 +173,14 @@ class PromptAdmin(admin.ModelAdmin):
     )
 
 
-class AgentSkillForm(forms.ModelForm):
-    """スキルの入力フォーム.
-
-    説明はモデルがスキルを選ぶときに読む文なので、複数行で書けるようにする。
-    """
-
-    class Meta:
-        model = AgentSkill
-        fields = ("name", "description", "label", "is_enabled")
-        widgets = {"description": forms.Textarea(attrs={"rows": 3})}
-
-
 @admin.register(AgentSkill)
 class AgentSkillAdmin(admin.ModelAdmin):
-    """Agent Skills 管理（各エージェントの設定は、ここで登録したスキルから使うものを選ぶ）."""
+    """Agent Skills 管理（各エージェントの設定は、ここで登録したスキルから使うものを選ぶ）.
 
-    form = AgentSkillForm
+    説明は入力させず、保存のたびに Langfuse のスキルから取り込む（正は SKILL.md）。
+    """
+
+    readonly_fields = ("description",)
     list_display = ("name", "label", "is_enabled")
     list_filter = ("is_enabled", "label")
     search_fields = ("name", "description")
@@ -197,8 +191,9 @@ class AgentSkillAdmin(admin.ModelAdmin):
             {
                 "fields": ("name", "description", "is_enabled"),
                 "description": (
-                    "本文は、スキル名と同じ名前の Langfuse の text プロンプトを、"
-                    "下のラベルで読みます。フォールバックはありません。"
+                    "本文は、スキル名と同じ名前の Langfuse のスキル（Skills）の SKILL.md を、"
+                    "下のラベルで読みます。フォールバックはありません。説明は保存したときに"
+                    " SKILL.md の description から取り込みます（ここでは入力しません）。"
                 ),
             },
         ),
@@ -209,3 +204,29 @@ class AgentSkillAdmin(admin.ModelAdmin):
             },
         ),
     )
+
+    def save_model(self, request, obj, form, change):
+        """保存の前に、説明を Langfuse のスキルから取り込む.
+
+        Langfuse で直した直後の保存でもいまの説明になるよう、キャッシュを使わずに取り直す
+        （`fresh=True`）。取れたら、どの版から取り込んだかを伝える。取れないときも保存は
+        止めない（取れないスキルを無効にできるように）。説明は前のまま（新規なら空）にして、
+        警告を出す。説明の写しは項目の長さ（1024 字）までにする。メッセージは保存の後に出す
+        （保存できなかったのに「取り込みました」と残さない）。
+        """
+        try:
+            langfuse_skill = fetch_skill(obj.name, label=obj.label, fresh=True)
+        except LangfuseSkillError as exc:
+            level = messages.WARNING
+            message = (
+                f"Langfuse から説明を取り込めませんでした（{exc}）。"
+                "説明は前のままです。Langfuse にこの名前・ラベルのスキルがあるか確かめて、"
+                "保存し直してください。"
+            )
+        else:
+            max_length = AgentSkill._meta.get_field("description").max_length
+            obj.description = langfuse_skill.description[:max_length]
+            level = messages.INFO
+            message = f"説明を Langfuse のスキル（v{langfuse_skill.version}）から取り込みました。"
+        super().save_model(request, obj, form, change)
+        self.message_user(request, message, level=level)

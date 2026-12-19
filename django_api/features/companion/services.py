@@ -83,8 +83,8 @@ def run_companion(prompt: str, skill: str | None = None) -> CompanionReply:
         CompanionNotConfiguredError: 有効な設定がないか、複数ある場合
         UnknownSkillError: 指定したスキルが、有効な設定で選ばれていないか、無効な場合
         LLMConfigurationError: companion の LLM サービス設定がない場合
-        PromptUnavailableError: システムプロンプトか、使うスキルの本文を Langfuse から
-            取れないか、空の場合
+        PromptUnavailableError: システムプロンプトか、指定したスキルの本文を Langfuse から
+            取れないか、空の場合（指定しない実行では、取れないスキルは一覧から外して続ける）
         LLMOutputError: 応答の本文が空の場合・読み込みなどのツールの失敗が続いた場合・
             本文に漏れたツール呼び出しの書式が作り直させても直らなかった場合
         LLMTimeoutError: リクエストごとのタイムアウトか、実行全体の RUN_TIMEOUT を過ぎた場合
@@ -175,8 +175,9 @@ def _instructions_and_capabilities(
 
     指示はシステムプロンプト → 方針の順。スキルを指定したときは、その本文の節
     （`skill_instructions`。ここで本文を Langfuse から取る）を末尾に足し、capability は
-    渡さない。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability）にし、
-    スキルがあるときだけ方針に読み込みの一文を入れる。
+    渡さない。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability。ここで
+    説明と本文を Langfuse から取り、取れないスキルは外す）にし、使えるスキルがあるとき
+    だけ方針に読み込みの一文を入れる。
     """
     if selected is not None:
         sections = (
@@ -185,8 +186,9 @@ def _instructions_and_capabilities(
             skill_instructions(selected),
         )
         return "\n\n".join(sections), []
-    sections = (system_prompt, response_policy(can_load_skills=bool(skills)))
-    return "\n\n".join(sections), build_skill_capabilities(skills)
+    capabilities = build_skill_capabilities(skills)
+    sections = (system_prompt, response_policy(can_load_skills=bool(capabilities)))
+    return "\n\n".join(sections), capabilities
 
 
 def _record_output(text: str, skill: str | None) -> None:
