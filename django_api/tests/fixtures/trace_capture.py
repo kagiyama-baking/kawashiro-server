@@ -16,6 +16,9 @@ COMPANION_AUDIO = b"RIFF-companion-trace-audio"
 # Companion を実行する時刻（日本時間では 2026-11-07 12:00）と、その日の Langfuse のセッション ID
 COMPANION_NOW = datetime(2026, 11, 7, 3, 0, tzinfo=UTC)
 COMPANION_SESSION_ID = "companion/2026-11-07"
+# シーン付きの Talk のチャットの、セッション ID と、シーンのスキル（Langfuse から取った版の代役）
+TALK_SCENE_SESSION_ID = "scene-session"
+TALK_SCENE = {"name": "talk-scene-cafe", "version": 2}
 
 
 def _span_to_dict(span) -> dict:
@@ -111,6 +114,26 @@ def _run_talk():
         )
 
 
+def _run_talk_with_scene():
+    """シーン付きの Talk のチャットをストリーミングで実行する（シーンのスキルは取得済みの版を渡す）."""
+    from features.talk.llm_agents import TALK_CHAT_AGENT
+    from features.talk.services import TalkService
+    from integrations.langfuse.client import LangfuseSkill
+    from tests.fixtures.llm import ScriptedLLM
+
+    scene = LangfuseSkill(description="カフェで話す場面", body="場面", **TALK_SCENE)
+    llm = ScriptedLLM("返信")
+    with TALK_CHAT_AGENT.override(model=llm.model):
+        list(
+            TalkService().stream_chat_reply(
+                "s",
+                [{"role": "user", "content": "hi"}],
+                session_id=TALK_SCENE_SESSION_ID,
+                scene=scene,
+            )
+        )
+
+
 def _run_talk_through_litellm():
     """HTTP 層だけ差し替えて、LiteLLM の応答の解釈まで通すチャットを実行する.
 
@@ -148,6 +171,7 @@ def _run_talk_through_litellm():
 def _run_companion():
     """Companion をスキルの読み込みと音声合成つきで実行する（音声は代役が返す）.
 
+    1 回目はモデルがスキルを読み込む実行（自動選択）、2 回目はスキルを指定した実行。
     スキルの本文の取得（`fetch_skill`）も Langfuse サーバーへ出ないよう差し替える
     （システムプロンプトは main の差し替えで解決する）。セッション ID が決まるよう、
     Django の現在時刻は COMPANION_NOW に固定する。
@@ -169,7 +193,10 @@ def _run_companion():
         AgentSkill.objects.create(name="good-morning", description="朝のあいさつ")
     )
     llm = ScriptedLLM(
-        load_capability("good-morning"), "おはよう！", profile=_LITELLM_PROFILE
+        load_capability("good-morning"),
+        "おはよう！",
+        "おはよう（指定）！",
+        profile=_LITELLM_PROFILE,
     )
     with (
         COMPANION_AGENT.override(model=llm.model),
@@ -186,6 +213,7 @@ def _run_companion():
             audio_data=COMPANION_AUDIO, content_type="audio/wav", format="wav"
         )
         run_companion("おはよう")
+        run_companion("おはよう", skill="good-morning")
 
 
 def main() -> None:
@@ -216,6 +244,7 @@ def main() -> None:
         _run_talk()
         _run_talk_through_litellm()
         _run_companion()
+        _run_talk_with_scene()
 
     client.flush()
     json.dump(

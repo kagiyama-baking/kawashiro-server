@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.trace_capture import COMPANION_AUDIO, COMPANION_SESSION_ID
+from tests.fixtures.trace_capture import (
+    COMPANION_AUDIO,
+    COMPANION_SESSION_ID,
+    TALK_SCENE,
+    TALK_SCENE_SESSION_ID,
+)
 
 DJANGO_API_DIR = Path(__file__).resolve().parents[3]
 
@@ -97,8 +102,9 @@ class TestTraceStructure:
         spans = captured["spans"]
         generations = [span for span in spans if span["name"].startswith("chat ")]
 
-        # Orchestrator 2 回 + Detective 1 回 + Talk 3 回（ストリーミング）+ Companion 2 回
-        assert len(generations) == 8
+        # Orchestrator 2 回 + Detective 1 回 + Talk 4 回（ストリーミング。うち 1 回はシーン付き）
+        # + Companion 3 回（自動選択 2 回 + スキルの指定 1 回）
+        assert len(generations) == 10
         assert {span["scope"] for span in generations} == {"pydantic-ai"}
         assert {span["scope"] for span in spans} == {"pydantic-ai", "langfuse-sdk"}
 
@@ -347,3 +353,108 @@ def test_app_startup_does_not_import_replaced_llm_stack():
         or name.split(".")[0] in {"langchain_core", "langchain_openai", "langgraph"}
     ]
     assert forbidden == []
+
+
+# 使えるスキル（名前と版）の一覧の属性。Langfuse は、生成の観測に付いた一覧を Available と数える
+SKILLS_AVAILABLE = "langfuse.observation.skills_available"
+GOOD_MORNING = {"name": "good-morning", "version": 1}
+
+
+def _trace_of(root: dict, spans: list[dict]) -> list[dict]:
+    """ルートのスパンと同じトレースのスパンを返す."""
+    return [span for span in spans if span["trace_id"] == root["trace_id"]]
+
+
+def _available_skills(span: dict) -> list[dict] | None:
+    """スパンに付いた、使えるスキルの一覧（付いていなければ None）."""
+    value = span["attributes"].get(SKILLS_AVAILABLE)
+    return None if value is None else json.loads(value)
+
+
+def _skill_load(trace: list[dict]) -> dict:
+    """トレースの中の、スキルの読み込みの観測（1 つだけある）."""
+    (load,) = [span for span in trace if span["name"] == "loadSkill"]
+    return load
+
+
+@pytest.mark.integration
+class TestSkillUsageTrace:
+    """Langfuse の Skills の利用状況（Available / Loaded）に数えられる形で記録する.
+
+    Langfuse は、生成の観測に付いた一覧を Available、`loadSkill` などの決まった名前の
+    ツールの観測（一覧つき・出力あり・エラーなし）を Loaded と数える。
+    """
+
+    def test_companion_generations_carry_skills_in_catalog(self, captured):
+        """自動選択では、生成のスパンのどれにも、一覧に載せたスキルの名前と版が付く."""
+        spans = captured["spans"]
+        trace = _trace_of(_find(spans, "companion/run"), spans)
+        generations = [span for span in trace if span["name"].startswith("chat ")]
+
+        assert [_available_skills(span) for span in generations] == [[GOOD_MORNING]] * 2
+
+    def test_companion_loaded_skill_is_recorded_as_load_skill_tool(self, captured):
+        """モデルが読み込んだスキルは、loadSkill のツールの観測として companion/run の直下に残る."""
+        spans = captured["spans"]
+        load = _skill_load(_trace_of(_find(spans, "companion/run"), spans))
+        attributes = load["attributes"]
+
+        assert _ancestor_names(load, spans) == ["companion/run"]
+        assert attributes["langfuse.observation.type"] == "tool"
+        assert json.loads(attributes["langfuse.observation.input"]) == {
+            "name": "good-morning"
+        }
+        assert json.loads(attributes["langfuse.observation.output"]) == GOOD_MORNING
+        assert _available_skills(load) == [GOOD_MORNING]
+        assert load["status"] != "ERROR"
+        assert attributes["session.id"] == COMPANION_SESSION_ID
+
+    def test_companion_run_with_skill_records_specified_skill(self, captured):
+        """スキルを指定した実行でも、生成に指定したスキルが付き、読み込みとして残る."""
+        spans = captured["spans"]
+        _, specified = [span for span in spans if span["name"] == "companion/run"]
+        trace = _trace_of(specified, spans)
+        (generation,) = [span for span in trace if span["name"].startswith("chat ")]
+
+        assert "execute_tool load_capability" not in {span["name"] for span in trace}
+        assert _available_skills(generation) == [GOOD_MORNING]
+        assert _available_skills(_skill_load(trace)) == [GOOD_MORNING]
+
+    def test_talk_chat_with_scene_records_scene_skill(self, captured):
+        """シーン付きのチャットでは、生成にシーンのスキルが付き、talk/chat の直下に読み込みが残る."""
+        spans = captured["spans"]
+        (generation,) = _generations_of_session(spans, TALK_SCENE_SESSION_ID)
+        talk = _talk_span_of_generation(generation, spans)
+        load = _skill_load(_trace_of(talk, spans))
+
+        assert _available_skills(generation) == [TALK_SCENE]
+        assert _ancestor_names(load, spans) == ["talk/chat"]
+        assert load["attributes"]["langfuse.observation.type"] == "tool"
+        assert json.loads(load["attributes"]["langfuse.observation.input"]) == {
+            "name": TALK_SCENE["name"]
+        }
+        assert _available_skills(load) == [TALK_SCENE]
+
+    def test_talk_chat_with_scene_records_skill_and_version_as_metadata(self, captured):
+        """シーン付きのチャットでは、talk/chat のスパンのメタデータにスキル名と版が残る."""
+        spans = captured["spans"]
+        (generation,) = _generations_of_session(spans, TALK_SCENE_SESSION_ID)
+        attributes = _talk_span_of_generation(generation, spans)["attributes"]
+
+        assert (
+            json.loads(attributes["langfuse.observation.metadata.skill"])
+            == (TALK_SCENE["name"])
+        )
+        assert (
+            json.loads(attributes["langfuse.observation.metadata.skill_version"])
+            == (TALK_SCENE["version"])
+        )
+
+    def test_talk_chat_without_scene_records_no_skill(self, captured):
+        """シーンのないチャットでは、スキルの一覧も読み込みも記録しない."""
+        spans = captured["spans"]
+        (generation,) = _generations_of_session(spans, "trace-session")
+        trace = _trace_of(_talk_span_of_generation(generation, spans), spans)
+
+        assert [_available_skills(span) for span in trace] == [None] * len(trace)
+        assert "loadSkill" not in {span["name"] for span in trace}
