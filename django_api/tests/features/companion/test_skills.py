@@ -25,7 +25,6 @@ from pydantic_ai.messages import (
 from features.companion.agent import COMPANION_AGENT, CompanionDeps
 from features.companion.skills import (
     build_skill_capabilities,
-    loaded_skill,
     loaded_skills,
     resolve_available_skills,
     skill_instructions,
@@ -276,13 +275,13 @@ class TestBuildSkillCapabilities:
             ),
         ]
 
-    def test_loaded_skill_with_skill_capabilities_returns_loaded_skill_name(
+    def test_loaded_skills_with_skill_capabilities_returns_loaded_skill_name(
         self, morning_run
     ):
         """スキルの capability を渡した実行の履歴から、読み込んだスキル名を返す."""
         _, result = morning_run
 
-        assert loaded_skill(result.all_messages()) == "good-morning"
+        assert loaded_skills(result.all_messages()) == ["good-morning"]
 
 
 def _deferred(capability_id: str) -> Capability[CompanionDeps]:
@@ -311,24 +310,24 @@ def _parts(
 
 
 @pytest.mark.unit
-class TestLoadedSkill:
-    """loaded_skill（最初に読み込みに成功したスキル）."""
+class TestLoadedSkills:
+    """loaded_skills（読み込みに成功したスキルを、読み込んだ順にすべて返す）."""
 
-    def test_loaded_skill_after_successful_load_returns_its_name(self):
+    def test_loaded_skills_after_successful_load_returns_its_name(self):
         """読み込みに成功したスキルの名前を返す."""
         messages = _history(load_capability("good-morning"), "おはよう！")
 
-        assert loaded_skill(messages) == "good-morning"
+        assert loaded_skills(messages) == ["good-morning"]
 
-    def test_loaded_skill_without_load_returns_none(self):
-        """どのスキルも読み込まなければ None."""
-        assert loaded_skill(_history("こんにちは")) is None
+    def test_loaded_skills_without_load_returns_empty_list(self):
+        """どのスキルも読み込まなければ空."""
+        assert loaded_skills(_history("こんにちは")) == []
 
-    def test_loaded_skill_with_unknown_name_only_returns_none(self):
+    def test_loaded_skills_with_unknown_name_only_returns_empty_list(self):
         """不明な名前の読み込みは失敗なので数えない."""
-        assert loaded_skill(_history(load_capability("good-evening"), "結論")) is None
+        assert loaded_skills(_history(load_capability("good-evening"), "結論")) == []
 
-    def test_loaded_skill_after_unknown_name_returns_later_successful_load(self):
+    def test_loaded_skills_after_unknown_name_returns_later_successful_load(self):
         """不明な名前の読み込みは数えず、その後に成功した読み込みを返す.
 
         PydanticAI 2.64.0 では、不明な名前でも呼び出しは `LoadCapabilityCallPart` になるが、
@@ -344,10 +343,10 @@ class TestLoadedSkill:
             if isinstance(part, ToolReturnPart) and part.outcome == "retried"
         ]
         assert retried == [(ToolReturnPart, "load_capability")]
-        assert loaded_skill(messages) == "good-morning"
+        assert loaded_skills(messages) == ["good-morning"]
 
-    def test_loaded_skill_with_two_successful_loads_returns_first(self):
-        """2 つ読み込んだら、最初に読み込んだスキルを返す."""
+    def test_loaded_skills_with_two_successful_loads_returns_both_in_order(self):
+        """2 つ読み込んだら、読み込んだ順に両方を返す."""
         messages = _history(
             load_capability("good-night"), load_capability("good-morning"), "結論"
         )
@@ -358,32 +357,7 @@ class TestLoadedSkill:
             if isinstance(part, LoadCapabilityReturnPart)
         ]
         assert len(loads) == 2
-        assert loaded_skill(messages) == "good-night"
-
-
-@pytest.mark.unit
-class TestLoadedSkills:
-    """loaded_skills（読み込みに成功したスキルを、読み込んだ順にすべて返す）."""
-
-    def test_loaded_skills_with_two_successful_loads_returns_both_in_order(self):
-        """2 つ読み込んだら、読み込んだ順に両方を返す."""
-        messages = _history(
-            load_capability("good-night"), load_capability("good-morning"), "結論"
-        )
-
         assert loaded_skills(messages) == ["good-night", "good-morning"]
-
-    def test_loaded_skills_without_load_returns_empty_list(self):
-        """どのスキルも読み込まなければ空."""
-        assert loaded_skills(_history("こんにちは")) == []
-
-    def test_loaded_skills_leaves_out_failed_load(self):
-        """不明な名前の読み込みは失敗なので入れない."""
-        messages = _history(
-            load_capability("good-evening"), load_capability("good-morning"), "結論"
-        )
-
-        assert loaded_skills(messages) == ["good-morning"]
 
 
 @pytest.mark.unit

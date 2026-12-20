@@ -124,15 +124,3 @@ def loaded_skills(messages: Sequence[ModelMessage]) -> list[str]:
         if isinstance(part, LoadCapabilityReturnPart)
         and (capability_id := requested.get(part.tool_call_id)) is not None
     ]
-
-
-def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:
-    """最初に読み込みに成功したスキルの名前を返す（なければ None）.
-
-    Args:
-        messages: 実行の履歴（`AgentRunResult.all_messages()` など）
-
-    Returns:
-        スキル名（capability の id）
-    """
-    return next(iter(loaded_skills(messages)), None)
