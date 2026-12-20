@@ -19,7 +19,7 @@ from rest_framework import status
 
 from .models import ChatMessage, ChatSession, TalkSetting
 from .serializers import ChatSessionMessageDetailSerializer, ChatTurnDoneSerializer
-from .services import TalkService
+from .services import ChatPrompt, TalkService
 from .views._common import (
     SESSION_MAX_MESSAGES,
     attach_audio_to_message,
@@ -67,7 +67,7 @@ class TurnPlan:
         setting: セッションの Talk 設定
         content: 今回のユーザー発話
         history: 今回の発話より前の履歴（編集なら対象より前だけ）
-        system_prompt: 確定した system プロンプト（Talk 設定とシーン）
+        prompt: 確定したプロンプト（Talk 設定とシーンの system プロンプトと、シーンのスキルの版）
         service: LLM と TTS を呼ぶサービス
         fallback_message: 想定外の例外のときにクライアントへ返すメッセージ
         edit_target_id: 編集対象のメッセージ ID（送信なら None）
@@ -77,7 +77,7 @@ class TurnPlan:
     setting: TalkSetting
     content: str
     history: list[dict[str, str]]
-    system_prompt: str
+    prompt: ChatPrompt
     service: TalkService
     fallback_message: str
     edit_target_id: int | None = None
@@ -157,7 +157,7 @@ def prepare_turn(
     service = TalkService()
     fallback_message = _SEND_FALLBACK if edit_target is None else _EDIT_FALLBACK
     try:
-        system_prompt = service.prepare_chat_prompt(setting, session.skill)
+        prompt = service.prepare_chat_prompt(setting, session.skill)
     except Exception as exc:
         status_code, error = classify_synthesis_error(exc, fallback_message)
         raise ChatTurnRejectedError(status_code, {"error": error}) from exc
@@ -167,7 +167,7 @@ def prepare_turn(
         setting=setting,
         content=content,
         history=history,
-        system_prompt=system_prompt,
+        prompt=prompt,
         service=service,
         fallback_message=fallback_message,
         edit_target_id=None if edit_target is None else edit_target.id,
@@ -291,7 +291,7 @@ class ChatTurnRunner:
         try:
             yield "start", {}
             stream = plan.service.stream_chat_reply(
-                plan.system_prompt, plan.conversation, session_id=str(plan.session.id)
+                plan.prompt, plan.conversation, session_id=str(plan.session.id)
             )
             try:
                 for text in map(_storable_text, stream):

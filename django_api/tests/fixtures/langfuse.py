@@ -156,8 +156,15 @@ class _FakeApi:
         self.skills = _FakeSkillsApi(owner)
 
 
+class _FakeObservation:
+    """`start_observation` が返す観測の代役（閉じるだけ）."""
+
+    def end(self) -> None:
+        """観測を閉じる（何もしない）."""
+
+
 class FakeLangfuse:
-    """`get_prompt` と `api.skills.get` を持つ Langfuse のクライアントの代役.
+    """`get_prompt`・`api.skills.get`・`start_observation` を持つ Langfuse のクライアントの代役.
 
     SDK の応答の解釈は通らない。送る内容や応答の解釈を確かめるテストでは `LangfuseHttp` を使う。
 
@@ -166,6 +173,7 @@ class FakeLangfuse:
         skills: `(スキル名, ラベル) → SKILL.md の本文`。入れたスキルだけを返す
         skill_versions: `(スキル名, ラベル) → 版の番号`。入れていないスキルの版は 1
         unreachable: True にすると、取得が Langfuse に届かないときの例外になる
+        observations: `start_observation` で作られた観測の引数（作られた順）
     """
 
     def __init__(
@@ -177,12 +185,18 @@ class FakeLangfuse:
         self.skills = {} if skills is None else skills
         self.skill_versions: dict[tuple[str, str], int] = {}
         self.unreachable = False
+        self.observations: list[dict[str, Any]] = []
         self.api = _FakeApi(self)
 
     def raise_if_unreachable(self) -> None:
         """届かない状態なら、SDK と同じく httpx の接続の例外を出す."""
         if self.unreachable:
             raise httpx.ConnectError("Langfuse に届きません")
+
+    def start_observation(self, **fields: Any) -> _FakeObservation:
+        """観測を作る代わりに、引数を `observations` に貯める（スキルの読み込みの記録など）."""
+        self.observations.append(fields)
+        return _FakeObservation()
 
     def get_prompt(
         self, name: str, *, label: str = "production", **_options
