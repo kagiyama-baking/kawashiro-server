@@ -27,7 +27,7 @@ LLM 接続・プロンプト管理・観測と、全エージェントで共有�
 - **`LLMServiceConfig`**（同上）
   サービス（`orchestrator` / `detective` / `devils_advocate` / `security_responder` / `talk` / `companion`）ごとに、使用する `LLMProviderConfig`・有効フラグ・タイムアウトを割り当てます。
 - **`AgentSkill`**（同上）
-  全エージェントで共有するスキル（Agent Skills）。名前・Langfuse のラベル・有効と、説明の写しを持ち、各機能の設定が M2M で選びます（`CompanionConfig.skills` と、シーンとして選ぶ `TalkSetting.skills`）。説明と本文の正は、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` で、`fetch_skill` で取ります（§4）。取るのは `resolve_skill(skill)`（`integrations/llm/skills.py`。全エージェント共通。説明と本文を返す）と、本文だけを返す `resolve_skill_body(skill)` で、取れないか本文が空なら `PromptUnavailableError`（`integrations/langfuse/exceptions.py`）です。
+  全エージェントで共有するスキル（Agent Skills）。名前・Langfuse のラベル・有効と、説明の写しを持ち、各機能の設定が M2M で選びます（`CompanionConfig.skills` と、シーンとして選ぶ `TalkSetting.skills`）。説明と本文の正は、スキル名と同じ名前の Langfuse のスキル（Skills）の `SKILL.md` で、`fetch_skill` で取ります（§4）。取るのは `resolve_skill(skill)`（`integrations/llm/skills.py`。全エージェント共通。取った版を `LangfuseSkill`（下の `fetch_skill`）のまま返す）で、取れないか本文が空なら `PromptUnavailableError`（`integrations/langfuse/exceptions.py`）です。
 - **`Prompt`**（同上。admin の「AI設定 → Prompts」）
   全エージェントで共有するプロンプト。名前は本文を取る Langfuse の text プロンプトの名前そのもので、ラベルでその版を選びます（フォールバックはありません）。`HNAgentConfig`（8 本）/ `TalkSetting` / `CompanionConfig`（システムプロンプト `system_prompt`）から FK で参照されます（§4 の「Prompts」）。本文を取るのは `resolve_prompt_text`（下）です。
 - **`get_llm_settings(service_name)`**（`integrations/llm/config.py`）
@@ -42,6 +42,10 @@ LLM 接続・プロンプト管理・観測と、全エージェントで共有�
   Langfuse のスキル（Skills）を名前とラベルで取り、`LangfuseSkill`（スキル名・版の番号・説明・`SKILL.md` の本文）を返します（プロジェクトで Langfuse のスキルを取る唯一の経路）。本文は `SKILL.md` の先頭の frontmatter と前後の空白を除いたもので、付属ファイル（`SKILL.md` 以外）は読みません。取れなければ（`langfuse` を import できない・届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）`LangfuseSkillError` で、フォールバックはありません。実行の経路（`resolve_skill`）と、admin の説明の取り込み（`fresh=True`）が使います。SDK はスキルをキャッシュしないので、取ったスキルはこの関数がプロセス（gunicorn のワーカー）ごとに、スキル名とラベルで 60 秒（`SKILL_CACHE_TTL_SECONDS`）持ちます。期限が切れたらその場で取り直すので、Langfuse で本文を直すと、期限の後の最初の実行から効きます。取り直しに失敗したら warning を出して前に取ったものを返し、次に取り直すのは 60 秒後です（Langfuse に届かない間も、待つのはスキルごとに 60 秒に 1 回まで）。SDK には再試行させないので、1 回の取得は SDK のタイムアウト（既定 5 秒。接続・応答待ちなどの段階ごと）で打ち切られます。そのラベルの版が見つからなくなったときだけは、前のものを返さずに忘れます。エラーになるのは、そのプロセスのキャッシュにまだないとき（起動の直後や、初めて使うスキル）と、忘れた後です。`fresh=True` は Langfuse のいまの内容が要るとき用で、期限内でも取り直し、失敗したら前に取ったものを返さずに `LangfuseSkillError` にします（取れたものはキャッシュに入り、失敗しても前に取ったものは忘れません。版が見つからなくなったときは、こちらでも忘れます）。
 - **`langfuse_session(session_id)`**（同上）
   中で実行する処理のトレースと配下の観測に、Langfuse のセッション ID（`session.id`）を伝播する with 文です（`propagate_attributes` を包む）。入った時点の現在のスパン（`@observe` の関数の中ならそのスパン）にも付きます。`None`・空文字なら何もせず、伝播の開始・解除に失敗しても警告ログだけで本処理は続けます。いまは Talk のチャットと Companion が使います（§6 の「Langfuse の Sessions」）。
+- **`langfuse_skill_usage(available)`**（同上）
+  中で実行する処理の観測に、モデルが使えるスキルの一覧（スキル名と版の番号）を伝える with 文です（`propagate_attributes(skills_available=...)` を包む）。`available` には Langfuse から取った版（`LangfuseSkill`）を渡します。一覧は、入った時点の現在のスパンと、中で始まるスパン（PydanticAI の generation を含む）に付きます。空なら伝播を始めず（空の一覧は送りません）、伝播の開始・解除に失敗しても警告ログだけで本処理は続けます。with 文は、読み込みを記録するオブジェクト（`SkillUsage`。次の項目）を返します。いまは Companion と Talk のチャットが使います（§6 の「Langfuse の Skills の利用状況」）。
+- **`SkillUsage.record_load(skill)`**（同上）
+  スキルの本文をモデルに渡したことを、Langfuse に読み込みとして記録します。現在のスパンの配下に、`loadSkill` という名前のツールの観測を 1 つ作って閉じます（入力はスキル名、出力はスキル名と版の番号。本文は入れません）。Langfuse はこの観測に付いた一覧から版を引くので、一覧を伝えている間（`langfuse_skill_usage` の with 文の中）にしか記録できないよう、with 文が返すオブジェクトのメソッドにしています。記録に失敗しても警告ログだけで、例外にしません。
 
 ## 3. admin 設定と外部サービスの対応
 
@@ -249,11 +253,36 @@ except LLMClientError:
 - **LiteLLM との送受信**: LiteLLM のモデル名は DB 上の任意の文字列なので、名前から推定されるプロファイルに送受信を左右させません（`_LITELLM_PROFILE`）。どのエイリアスでも、出力上限は `max_tokens`（`drop_params` で `max_completion_tokens` が黙って落ちるのを避ける）で送り、`response_format`・tools の `strict`・推論テキストの送り返し・system プロンプトへの追記やロールの変更はありません。応答本文は `<think>` などの文字列も含めてそのまま受け取ります。`service_name` と `environment` は `extra_body.metadata` に付与します。推論深度は `reasoning_effort` を指定したときだけ `reasoning_effort` で送ります（PydanticAI の `openai_reasoning_effort`。`None` と空文字は送りません。今は HN Agent の Orchestrator だけが指定します）。契約は `tests/integrations/llm/test_runtime.py` で固定しています。
 - **本文のない応答**: 出力上限（`length`）やフィルター（`content_filter`）で本文がなくなった応答も例外にせず、本文なしとして扱います（`_TreatEmptyResponseAsFinished`）。`output_type` に `None` を許すエージェントはそのまま `None` を受け取り、再試行しません。`stream_text_sync` では増分なしで正常に終わります。
 - **実行ごとの capability**: `run_agent_sync` / `arun_agent` の `capabilities` は `_TreatEmptyResponseAsFinished` の後ろに足すので、本文のない応答の扱いは変わりません。遅延しないものの指示は、実行の `instructions` より前の別の system メッセージになります。`defer_loading=True`（オンデマンド）のものは、system には一覧（PydanticAI の英語の定型文と id・説明）だけが載り、モデルが組み込みの `load_capability` ツールで読み込みます。このプロジェクトのプロファイル（`supports_inline_system_prompts=True`）では、読み込んだ指示は tool の結果の直後に会話途中の `role: system` メッセージとして送られます（tool の結果には入りません）。契約は `tests/integrations/llm/test_runtime.py` で固定しています。
-- **トレーシング**: `apps.py` の `ready()` で `Agent.instrument_all(InstrumentationSettings())` を呼び、呼び出しは Langfuse の generation として記録されます（名前は `chat <model_alias>`）。設定は 1 つを共有します。引数なしの `instrument_all()` は実行のたびに設定を作り、MeterProvider が未設定の間は OpenTelemetry 側に Meter がたまり続けます。呼び出し側の関数は `@observe(name="talk/chat")` 等でトレースをまとめます（Sessions へのまとめ方は次の項目）。`langfuse.openai` は import するだけで OpenAI SDK を書き換えて generation が二重になるので、使わないでください。
+- **トレーシング**: `apps.py` の `ready()` で `Agent.instrument_all(InstrumentationSettings())` を呼び、呼び出しは Langfuse の generation として記録されます（名前は `chat <model_alias>`）。設定は 1 つを共有します。引数なしの `instrument_all()` は実行のたびに設定を作り、MeterProvider が未設定の間は OpenTelemetry 側に Meter がたまり続けます。呼び出し側の関数は `@observe(name="talk/chat")` 等でトレースをまとめます（Sessions へのまとめ方は次の項目、スキルの利用状況の記録は下の「Langfuse の Skills の利用状況」）。`langfuse.openai` は import するだけで OpenAI SDK を書き換えて generation が二重になるので、使わないでください。
 - **Langfuse の Sessions**: `session.id` を付けたトレースは、そのセッションにまとまります。付けるには、処理を共有の `langfuse_session`（`integrations/langfuse/client.py`。§2）の中で実行します。Talk のチャットはチャットセッションの UUID、Companion は `companion/<日本時間の日付>`（1 日に 1 つ。朝・夜の自動化などその日の実行をまとめる）です。Langfuse は `gen_ai.conversation.id` もセッションとして扱います。PydanticAI の既定は実行ごとの UUID でセッションが増え続けるので、`arun_agent` と `stream_text_sync` の `conversation_id` は省略時にサービス名とし、HN Agent は `hn-thread/<hn_id>` を渡して 1 スレッドの調査を 1 セッションにまとめます。`session.id` を伝播していれば（Talk のチャット・Companion）そちらが優先されます。
 - **usage の内訳**: LiteLLM の `text_tokens` と `reasoning_tokens` は output の内数ですが、Langfuse は usage の全項目を足して total にします。二重に数えないよう、`_LiteLLMChatModel`（ストリーミングは `_LiteLLMStreamedResponse`）で内訳を除いています。計装はプロバイダーとの境界の usage を読むので、capability の `after_model_request` で書き換えても反映されません。
 - **タイムアウト**: `LLMServiceConfig.timeout`（既定 60 秒）が OpenAI クライアントに渡ります。1 リクエストごとの上限で、コード側でハードコードしません。ツールを使う実行はリクエストを何度も送るので、合計に上限が要る呼び出し側は、`run_agent_sync` / `arun_agent` の `run_timeout`（秒。PydanticAI の `timeout=`）で実行全体の制限時間を指定します（省略時は制限なし。今は Companion だけが指定します）。過ぎると `LLMTimeoutError` です。モデルの応答待ちはその場で止まりますが、ツールが `sync_to_async` で動かしている同期処理は途中で止められないので、それが終わってから止まります。`stream_text_sync` には実行全体の制限はありません。
 - **テスト**: 書き方は [../../../.claude/CLAUDE.md](../../../.claude/CLAUDE.md) の「LLM 呼び出しのテスト」を参照してください。
+
+### Langfuse の Skills の利用状況
+
+Langfuse の Skills の画面（Skills → スキル → Usage）には、スキルの版ごとに、モデルが使えた件数（Available）と読み込んだ件数（Loaded）が出ます。スキルを使う実行（Companion と、シーンのある Talk のチャット）は、そこに数えられる形でトレースに記録します。
+
+- **使えるスキル（Available）**: モデルの実行を `langfuse_skill_usage`（§2）の中で行います。中の generation に、使えるスキルの一覧（スキル名と版の番号。属性 `langfuse.observation.skills_available`）が付きます。Langfuse は、generation に付いた一覧を Available と数えます。
+- **読み込み（Loaded）**: スキルの本文をモデルに渡したことを、`SkillUsage.record_load`（§2）で記録します。Langfuse は、決まった名前のツールの観測（`loadSkill` など）が、スキル名を入力に持ち、使えるスキルの一覧が付いていて、出力があり、エラーなしで終わると、Loaded と数えます。PydanticAI の `load_capability` はツール名が固定で、その決まった名前に入っていないので、`loadSkill` の観測をこちらで記録しています。
+
+| 経路 | 使えるスキル（Available） | 読み込み（Loaded） |
+|---|---|---|
+| Companion・自動選択 | 一覧に載せたスキル（設定で選んだ有効なスキルのうち、Langfuse から取れたもの） | モデルが `load_capability` で読み込んだスキル（読み込んだ順にすべて。実行が終わってから記録する） |
+| Companion・スキルの指定 | 指定したスキル | 指定したスキル（モデルを実行する前に記録する） |
+| Talk のチャット・シーンあり | シーンのスキル | シーンのスキル（ターンごとに 1 回。応答を流す前に記録する） |
+| Talk のチャット・シーンなし | 記録しない | 記録しない |
+
+- 記録する版の番号は、その実行（Talk ではそのターン）で本文を使った版のものです（`resolve_skill` が返した `LangfuseSkill`。§2 の `fetch_skill`）。
+- **読み込みは、スキルの本文をモデルに渡したことです。** サーバーが本文を指示（system プロンプト）に入れる経路（Companion のスキルの指定・Talk のシーン）は、モデルを呼ぶ前に記録します。モデルの呼び出しが失敗しても（Talk では、応答を途中で停止しても）残ります。
+- モデルが自分で読み込む経路（Companion の自動選択）は、実行が終わってから、読み込んだ分を記録します（実行の履歴から拾うため）。`loadSkill` の観測は、トレースの時間の並びでは最後の generation の後に出ます。セリフができる前に止まった実行（LLM の失敗・空の応答など）では記録しません。
+- トレースでの出方は、[Companion の README の「トレース（Langfuse）」](../../features/companion/README.md#トレースlangfuse) と、[Talk の README の「内部挙動」](../../features/talk/README.md#内部挙動) の「シーンのスキルの記録（Langfuse）」（`talk/chat` のスパンに残すメタデータを含む）を参照してください。
+- **generation の画面の「Requested / Not requested」は、Loaded の件数とは別です。** Langfuse の公式ドキュメントによると、generation のツール呼び出しから決まる表示です。モデルが呼ぶのは `load_capability` のままなので、読み込んだスキルも「Not requested」と出ることがあります（Loaded の件数には影響しません）。
+- 使えるスキルが 1 つもない実行（Companion で、選んだ有効なスキルがないか、どれも Langfuse から取れないとき）では、一覧を送りません。
+- 記録できなくても警告ログだけで、実行は続けます（§7）。
+- 開発と本番は同じ Langfuse のプロジェクトなので（[Companion の README の「Langfuse プロンプトのラベル」](../../features/companion/README.md#langfuse-プロンプトのラベル)）、開発の実行も件数に入ります。
+- 件数を読み返す公開 API はありません。Langfuse の画面で確かめます。
+- 記録する形（一覧の属性、`loadSkill` の観測の入力・出力と位置）は `tests/integrations/llm/test_tracing.py` の `TestSkillUsageTrace` で固定しています。
 
 ## 7. フェイルソフト挙動
 
@@ -264,6 +293,7 @@ except LLMClientError:
 | Prompts のプロンプト（HN Agent の 8 本、Companion・Talk 設定のシステムプロンプト）を Langfuse から取れない（`LANGFUSE_*` が未設定・届かない・そのラベルのプロンプトがない・Chat 型・`langfuse` を import できない）か、本文が空 | **フェイルソフトしません（フォールバックなし）。** `resolve_prompt_text` が `PromptUnavailableError` にする。Companion と Talk のチャットは LLM を呼ばずに 503（Talk はそのターン）。HN Agent は 8 本のどれかが取れなければ、LLM を呼ばずに調査を中断する（詳細は [HN Agent の README の「Orchestrator」](../../features/hn_agent/README.md#orchestratororchestratorpy)）。SDK のキャッシュに一度取れた本文があれば、取り直しに失敗しても古い本文で動き続ける |
 | Agent Skill（Companion のスキル・Talk のシーン）の本文を Langfuse から取れない（届かない・そのラベルの版がない・`SKILL.md` の本文が返らない）か、空 | 使い方で分かれる（フォールバックなし）。**Companion の自動選択**は、そのスキルを error ログを出して一覧から外し、残りのスキルで続ける（[Companion の README の「スキル」](../../features/companion/README.md#スキル)）。**スキルを指定した実行と Talk のシーン**は、`PromptUnavailableError` で実行（Talk ではそのターン）を止め、API は 503。一度取れた本文があれば、取り直しに失敗しても前の本文で動き続ける（§2 の `fetch_skill`） |
 | Langfuse への `session_id` 付与失敗 | 警告ログのみ。Talk のチャットも Companion の実行も継続 |
+| Langfuse へのスキルの利用状況の記録失敗（使えるスキルの一覧の伝播・読み込みの記録・Talk のシーンのメタデータ） | 警告ログのみ。Talk のチャットも Companion の実行も継続（§6 の「Langfuse の Skills の利用状況」） |
 | Companion の出力（セリフと使ったスキル）を Langfuse のスパンに記録できない | 警告ログのみ。実行は続け、API はセリフを返す（[Companion の README の「トレース（Langfuse）」](../../features/companion/README.md#トレースlangfuse)） |
 | `LLMProviderConfig` の Virtual Key 未設定 | 環境変数 `LITELLM_MASTER_KEY` にフォールバック。それも未設定ならプレースホルダーのキーで送信し、認証の判断は LiteLLM Proxy に任せる |
 | `LLMServiceConfig` が無い / `is_active=False` | `LLMConfigurationError`（**ここはフェイルソフトしません**。設定漏れは早期に顕在化させます） |

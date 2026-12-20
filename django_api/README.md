@@ -25,7 +25,7 @@ REST API で複数の機能を提供するバックエンドサーバです。LL
 |---|---|---|
 | `core` | カスタム `User` モデル（email ログイン）・Fernet 暗号化ユーティリティ・admin 並び順制御 | — |
 | `integrations.llm` | LiteLLM Proxy 経由の PydanticAI 実行基盤と接続設定（`LLMProviderConfig` / `LLMServiceConfig`）、全エージェントで共有するプロンプト（`Prompt`）とスキル（`AgentSkill`） | [README](integrations/llm/README.md) |
-| `integrations.langfuse` | Langfuse のプロンプトとスキル（Skills）の取得、セッションの伝播（`client.py`）。モデルは持たない（以前の `LangfusePromptRef` は `integrations.llm` の `Prompt` へ移した。migration の履歴のためにアプリは残す） | [README](integrations/llm/README.md) |
+| `integrations.langfuse` | Langfuse のプロンプトとスキル（Skills）の取得、セッションの伝播、スキルの利用状況の記録（`client.py`）。モデルは持たない（以前の `LangfusePromptRef` は `integrations.llm` の `Prompt` へ移した。migration の履歴のためにアプリは残す） | [README](integrations/llm/README.md) |
 | `integrations.msgraph` | Microsoft Graph の証明書認証設定・クライアント（onedrive / outlook が利用） | — |
 | `integrations.hn` | Hacker News Algolia API クライアント（hn_agent が利用。API キー不要のため設定モデルなし） | — |
 | `integrations.tavily` | Tavily Web 検索クライアント（hn_agent が利用。未設定でもエージェントは検索なしで継続） | — |

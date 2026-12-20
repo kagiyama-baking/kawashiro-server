@@ -69,11 +69,11 @@ features/talk/
 
 ## チャットのプロンプト（Talk 設定とシーン）
 
-ターンごとに `TalkService.prepare_chat_prompt(setting, skill)` が system プロンプトを確定します（ストリームを始める前なので、失敗は通常の HTTP ステータスで返ります）。
+ターンごとに `TalkService.prepare_chat_prompt(setting, skill)` が system プロンプトを確定し、`ChatPrompt`（`system_prompt`: 確定した system プロンプト / `scene`: シーンのスキルを Langfuse から取った版。シーンがなければ `None`）を返します（ストリームを始める前なので、失敗は通常の HTTP ステータスで返ります）。応答の生成（`stream_chat_reply`）には、この `ChatPrompt` をそのまま渡します。
 
 1. LLM の設定（`get_llm_settings("talk")`）を確かめる（Langfuse に問い合わせる前に止める）
 2. Talk 設定のシステムプロンプトの本文を Langfuse から取る（`resolve_prompt_text`。プロンプト名とラベルで取り、フォールバックはない。取れないか空なら 503）
-3. シーンがあれば、本文を Langfuse から取り（`resolve_skill_body`。スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取る。フォールバックはなく、取れないか空なら 503）、`# シーン設定` の見出しでシステムプロンプトの後ろに足す
+3. シーンがあれば、本文を Langfuse から取り（`resolve_skill`。スキル名と同じ名前の Langfuse のスキルをスキルのラベルで取る。フォールバックはなく、取れないか空なら 503）、`# シーン設定` の見出しでシステムプロンプトの後ろに足す
 
 ```
 <システムプロンプト>
@@ -85,6 +85,7 @@ features/talk/
 
 - 変数（`{{weather}}` など）は展開しません。ツールも使いません。
 - 本文の取り方（キャッシュ・期限切れの本文の扱い）は [LLM の README の §2](../../integrations/llm/README.md#2-構成要素) の `fetch_text_prompt`（システムプロンプト）と `fetch_skill`（シーン）のとおりです。プロンプトは毎ターン組み立て直すので、Langfuse で本文を直すと、キャッシュの期限が切れて取り直した後のターンから効きます（期限は同じ §2）。
+- 取ったシーンの版（スキル名と版の番号）は、そのターンの Langfuse への記録に使います（下の「内部挙動」の「シーンのスキルの記録（Langfuse）」）。
 
 ## API リファレンス
 
@@ -190,6 +191,8 @@ SSE を使うクライアントは `Accept: text/event-stream, application/json`
 **編集再送** — 対象より前の履歴だけを LLM に渡して応答を生成し、完了または停止した時点で、対象 `sequence` 以降のメッセージを（シグナルを確実に発火させるため）1 件ずつ削除して、同じ `sequence` で新しい user メッセージを作り直します。LLM の間に対象の行が消えていたら末尾に追加します。
 
 **Langfuse Sessions 連携** — `stream_chat_reply` / `generate_session_title` は `@observe` でトレースされ（それぞれ `talk/chat`、`talk/generate_session_title`）、共有の `langfuse_session`（`integrations/langfuse/client.py`。`propagate_attributes` の with 文）がトレースと配下の観測に `session_id`（セッションの UUID）を付与します。Langfuse UI の Sessions で同一会話のトレースをまとめて追跡できます。付与に失敗しても警告ログのみで本処理は継続します。プロンプトの準備（`prepare_chat_prompt`）はトレースを作りません（ターンごとに別のトレースは増えません）。`talk/chat` の出力は届いた本文で、停止した場合はそこまでの本文です。
+
+**シーンのスキルの記録（Langfuse）** — シーンのあるチャットでは、`stream_chat_reply` がターンごとに、シーンのスキル（`prepare_chat_prompt` が返した版）を Langfuse に記録します。`talk/chat` のスパンのメタデータに `skill`（スキル名）と `skill_version`（版の番号）を残し、Langfuse の Skills の利用状況には、使えるスキルと読み込みの両方として記録します（本文を system プロンプトに入れてモデルに渡すため。読み込みは、`talk/chat` の直下の `loadSkill` という名前のツールの観測になります）。記録は応答を流す前に行い、失敗しても警告ログのみで応答は続けます。シーンのないチャットと、タイトルの生成（`talk/generate_session_title`）では記録しません。記録の仕組みと Langfuse での数え方は [LLM の README の「Langfuse の Skills の利用状況」](../../integrations/llm/README.md#langfuse-の-skills-の利用状況) を参照してください。
 
 ## 運用
 
