@@ -294,6 +294,7 @@ class ChatTurnRunner:
                 plan.prompt.system_prompt,
                 plan.conversation,
                 session_id=str(plan.session.id),
+                scene=plan.prompt.scene,
             )
             try:
                 for text in map(_storable_text, stream):

@@ -239,6 +239,19 @@ class TestEventSequence:
 
         mock_propagate.assert_any_call(session_id=str(session.id))
 
+    def test_scene_skill_of_session_reaches_langfuse(
+        self, chat_llm, title_llm, auth_client, scene_session, scene
+    ):
+        """セッションのシーンのスキル（名前と版）を、使えるスキルとして Langfuse に伝える."""
+        chat_llm.enqueue("返信")
+
+        with patch("langfuse.propagate_attributes") as mock_propagate:
+            send_sse(auth_client, scene_session.id).read_all()
+
+        mock_propagate.assert_any_call(
+            skills_available=[{"name": scene.name, "version": 1}]
+        )
+
     @pytest.mark.parametrize(
         ("chunk", "stored"),
         [
