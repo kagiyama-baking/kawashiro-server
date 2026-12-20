@@ -31,18 +31,3 @@ def resolve_skill(skill: AgentSkill) -> LangfuseSkill:
     if not resolved.body:
         raise PromptUnavailableError(skill.name, reason="本文が空です")
     return resolved
-
-
-def resolve_skill_body(skill: AgentSkill) -> str:
-    """スキルの本文を Langfuse のスキルから取る（`resolve_skill` の本文だけを返す）.
-
-    Args:
-        skill: 本文を取るスキル
-
-    Returns:
-        前後の空白を除いた本文
-
-    Raises:
-        PromptUnavailableError: 取れない場合か、本文が空（空白だけ）の場合
-    """
-    return resolve_skill(skill).body

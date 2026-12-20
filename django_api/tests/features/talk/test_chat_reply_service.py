@@ -5,7 +5,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
-from features.talk.services import TalkService
+from features.talk.services import ChatPrompt, TalkService
+from integrations.langfuse.client import LangfuseSkill
 from integrations.langfuse.exceptions import LangfusePromptError, PromptUnavailableError
 from integrations.llm.exceptions import LLMClientError, LLMConfigurationError
 from tests.fixtures.factories import (
@@ -13,6 +14,7 @@ from tests.fixtures.factories import (
     PromptFactory,
     TalkSettingFactory,
 )
+from tests.fixtures.langfuse import FAKE_SKILL_DESCRIPTION
 from tests.fixtures.llm import LiteLLMStreamBody, litellm_stream, stream_of
 from tests.fixtures.sse import SEPARATE_DELTAS
 
@@ -61,8 +63,10 @@ class TestPrepareChatPrompt:
     def test_prepare_chat_prompt_without_scene_returns_system_prompt(
         self, talk_llm_settings, chat_setting
     ):
-        """シーンがなければ、システムプロンプトの本文だけを返す."""
-        assert TalkService().prepare_chat_prompt(chat_setting) == SYSTEM_PROMPT
+        """シーンがなければ、システムプロンプトの本文だけを返す（シーンのスキルはなし）."""
+        assert TalkService().prepare_chat_prompt(chat_setting) == ChatPrompt(
+            system_prompt=SYSTEM_PROMPT, scene=None
+        )
 
     def test_prepare_chat_prompt_with_scene_appends_scene_section(
         self, talk_llm_settings, chat_setting, scene
@@ -70,7 +74,24 @@ class TestPrepareChatPrompt:
         """シーンがあれば、本文を「# シーン設定」の節としてシステムプロンプトの後ろに足す."""
         prompt = TalkService().prepare_chat_prompt(chat_setting, scene)
 
-        assert prompt == f"{SYSTEM_PROMPT}\n\n# シーン設定\n\n{SCENE_BODY}"
+        assert (
+            prompt.system_prompt == f"{SYSTEM_PROMPT}\n\n# シーン設定\n\n{SCENE_BODY}"
+        )
+
+    def test_prepare_chat_prompt_with_scene_returns_langfuse_skill_of_scene(
+        self, talk_llm_settings, chat_setting, scene, fake_langfuse
+    ):
+        """シーンがあれば、本文を取った Langfuse のスキルの版（名前・版・説明・本文）も返す."""
+        fake_langfuse.skill_versions[(SCENE_NAME, "staging")] = 4
+
+        prompt = TalkService().prepare_chat_prompt(chat_setting, scene)
+
+        assert prompt.scene == LangfuseSkill(
+            name=SCENE_NAME,
+            version=4,
+            description=FAKE_SKILL_DESCRIPTION,
+            body=SCENE_BODY,
+        )
 
     def test_prepare_chat_prompt_does_not_expand_variables(
         self, talk_llm_settings, langfuse_prompts, langfuse_skills
@@ -85,8 +106,8 @@ class TestPrepareChatPrompt:
             AgentSkillFactory(name=SCENE_NAME, label="staging"),
         )
 
-        assert "{{datetime}}" in prompt
-        assert "{{weather}}" in prompt
+        assert "{{datetime}}" in prompt.system_prompt
+        assert "{{weather}}" in prompt.system_prompt
 
     def test_prepare_chat_prompt_without_system_prompt_in_langfuse_raises_error(
         self, talk_llm_settings, chat_setting, langfuse_prompts

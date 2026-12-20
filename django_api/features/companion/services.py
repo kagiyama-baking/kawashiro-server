@@ -14,12 +14,13 @@ from langfuse import get_client, observe
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.usage import UsageLimits
 
-from integrations.langfuse.client import langfuse_session
+from integrations.langfuse.client import LangfuseSkill, langfuse_session
 from integrations.llm.config import get_llm_settings
 from integrations.llm.exceptions import LLMOutputError
 from integrations.llm.models import AgentSkill
 from integrations.llm.prompts import resolve_prompt_text
 from integrations.llm.runtime import run_agent_sync
+from integrations.llm.skills import resolve_skill
 from integrations.tts.client import TTSClient, TTSResult
 
 from .agent import COMPANION_AGENT, CompanionDeps, response_policy
@@ -28,6 +29,7 @@ from .models import CompanionConfig
 from .skills import (
     build_skill_capabilities,
     loaded_skill,
+    resolve_available_skills,
     skill_instructions,
 )
 
@@ -111,7 +113,7 @@ def _run_companion(prompt: str, skill: str | None) -> CompanionReply:
     selected = None if skill is None else _find_skill(skills, skill)
     settings = get_llm_settings("companion")
     system_prompt = resolve_prompt_text(config.system_prompt)
-    instructions, capabilities = _instructions_and_capabilities(
+    instructions, capabilities, _available = _instructions_and_capabilities(
         system_prompt, skills, selected
     )
 
@@ -170,25 +172,27 @@ def _instructions_and_capabilities(
     system_prompt: str,
     skills: Sequence[AgentSkill],
     selected: AgentSkill | None,
-) -> tuple[str, list[Capability[CompanionDeps]]]:
-    """実行の指示と、実行に渡す capability を決める.
+) -> tuple[str, list[Capability[CompanionDeps]], list[LangfuseSkill]]:
+    """実行の指示と、実行に渡す capability と、モデルが使えるスキルを決める.
 
     指示はシステムプロンプト → 方針の順。スキルを指定したときは、その本文の節
-    （`skill_instructions`。ここで本文を Langfuse から取る）を末尾に足し、capability は
-    渡さない。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability。ここで
-    説明と本文を Langfuse から取り、取れないスキルは外す）にし、使えるスキルがあるとき
-    だけ方針に読み込みの一文を入れる。
+    （`skill_instructions`）を末尾に足し、capability は渡さない（使えるスキルは、指定した
+    スキルだけ）。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability）にし、
+    使えるスキルがあるときだけ方針に読み込みの一文を入れる。どちらも、スキルの説明と本文は
+    ここで Langfuse から取る（指定したスキルが取れなければ例外、一覧のスキルは取れない
+    ものを外す）。
     """
     if selected is not None:
+        resolved = resolve_skill(selected)
         sections = (
             system_prompt,
             response_policy(can_load_skills=False),
-            skill_instructions(selected),
+            skill_instructions(resolved),
         )
-        return "\n\n".join(sections), []
-    capabilities = build_skill_capabilities(skills)
-    sections = (system_prompt, response_policy(can_load_skills=bool(capabilities)))
-    return "\n\n".join(sections), capabilities
+        return "\n\n".join(sections), [], [resolved]
+    available = resolve_available_skills(skills)
+    sections = (system_prompt, response_policy(can_load_skills=bool(available)))
+    return "\n\n".join(sections), build_skill_capabilities(available), available
 
 
 def _record_output(text: str, skill: str | None) -> None:

@@ -26,12 +26,10 @@ from features.companion.agent import COMPANION_AGENT, CompanionDeps
 from features.companion.skills import (
     build_skill_capabilities,
     loaded_skill,
+    resolve_available_skills,
     skill_instructions,
 )
-from integrations.langfuse.client import fetch_skill
-from integrations.langfuse.exceptions import (
-    PromptUnavailableError,
-)
+from integrations.langfuse.client import LangfuseSkill, fetch_skill
 from integrations.llm.exceptions import LLMOutputError
 from integrations.llm.runtime import _LITELLM_PROFILE, run_agent_sync
 from tests.fixtures.factories import AgentSkillFactory
@@ -128,37 +126,22 @@ def skills(langfuse_skills):
 def morning_run(skills):
     """おはようのスキルを読み込んでから答える実行の、台本（受け取った内容）と結果."""
     llm = _scripted(load_capability("good-morning"), "おはよう！")
-    result = _run(llm, build_skill_capabilities(skills))
+    result = _run(llm, build_skill_capabilities(resolve_available_skills(skills)))
     return llm, result
 
 
 @pytest.mark.unit
-class TestSkillInstructions:
-    """skill_instructions（スキルを指定したときに、本文を実行の指示に足す節にする）."""
+def test_skill_instructions_puts_body_of_resolved_skill_under_heading():
+    """取得済みのスキルの本文を、見出しの下に置く（取得はしない）."""
+    night = LangfuseSkill(
+        name="good-night", version=2, description=NIGHT_DESCRIPTION, body=NIGHT_BODY
+    )
 
-    def test_skill_instructions_puts_stripped_body_under_heading(self, langfuse_skills):
-        """見出しの下に、前後の空白を除いた本文を置く."""
-        langfuse_skills[(NIGHT_SKILL, "staging")] = f"\n  {NIGHT_BODY}\n"
+    heading, blank, body = skill_instructions(night).split("\n")
 
-        heading, blank, body = skill_instructions(
-            AgentSkillFactory.build(name="good-night")
-        ).split("\n")
-
-        assert heading.startswith("# ")
-        assert blank == ""
-        assert body == NIGHT_BODY
-
-    @pytest.mark.parametrize("body", EMPTY_TEXTS)
-    def test_skill_instructions_with_empty_body_raises_error_with_prompt_name(
-        self, langfuse_skills, body
-    ):
-        """本文が空なら、プロンプト名を持つ PromptUnavailableError を送出する."""
-        langfuse_skills[(NIGHT_SKILL, "staging")] = body
-
-        with pytest.raises(PromptUnavailableError) as exc_info:
-            skill_instructions(AgentSkillFactory.build(name="good-night"))
-
-        assert exc_info.value.prompt_name == NIGHT_SKILL
+    assert heading.startswith("# ")
+    assert blank == ""
+    assert body == NIGHT_BODY
 
 
 @pytest.mark.unit
@@ -214,14 +197,14 @@ class TestBuildSkillCapabilities:
         assert len(llm.requests) == 2
         assert result.output == "おはよう！"
 
-    def test_build_skill_capabilities_fetches_each_skill_once_with_its_label(
+    def test_resolve_available_skills_fetches_each_skill_once_with_its_label(
         self, skills, fetches
     ):
-        """スキルは組み立てるときに、スキルごとに 1 回、そのスキルのラベルで取る.
+        """スキルは実行の前に、スキルごとに 1 回、そのスキルのラベルで取る.
 
         読み込んだ後はリクエストのたびに本文を送るが、実行の途中では取りに行かない。
         """
-        capabilities = build_skill_capabilities(skills)
+        capabilities = build_skill_capabilities(resolve_available_skills(skills))
         assert fetches == [(NIGHT_SKILL, "staging"), (MORNING_SKILL, "staging")]
         llm = _scripted(
             load_capability("good-morning"),
@@ -240,7 +223,7 @@ class TestBuildSkillCapabilities:
     @pytest.mark.parametrize(
         "body", [*EMPTY_TEXTS, None], ids=["empty", "whitespace", "unregistered"]
     )
-    def test_build_skill_capabilities_skips_unavailable_skill_with_error_log(
+    def test_resolve_available_skills_skips_unavailable_skill_with_error_log(
         self, skills, langfuse_skills, caplog, body
     ):
         """取れないか本文が空のスキルは、error ログを出して一覧から外し、残りで続ける."""
@@ -251,8 +234,10 @@ class TestBuildSkillCapabilities:
         llm = _scripted("こんにちは")
 
         with caplog.at_level(logging.ERROR, logger=SKILLS_LOGGER):
-            capabilities = build_skill_capabilities(skills)
-        _run(llm, capabilities)
+            available = resolve_available_skills(skills)
+        _run(llm, build_skill_capabilities(available))
+
+        assert [skill.name for skill in available] == [MORNING_SKILL]
 
         assert _catalog_entries(llm.requests[0]) == [
             f"- good-morning: {MORNING_DESCRIPTION}"
@@ -260,14 +245,35 @@ class TestBuildSkillCapabilities:
         assert [record.levelname for record in caplog.records] == ["ERROR"]
         assert NIGHT_SKILL in caplog.text
 
-    def test_build_skill_capabilities_with_no_available_skill_returns_empty_list(
+    def test_resolve_available_skills_with_no_available_skill_returns_empty_list(
         self, caplog
     ):
-        """どのスキルも取れなければ capability を作らない（一覧も load_capability も出ない）."""
+        """どのスキルも取れなければ、使えるスキルはない（一覧も load_capability も出ない）."""
         skills = [AgentSkillFactory.build(name="good-morning")]
 
         with caplog.at_level(logging.ERROR, logger=SKILLS_LOGGER):
-            assert build_skill_capabilities(skills) == []
+            assert resolve_available_skills(skills) == []
+
+    def test_resolve_available_skills_returns_langfuse_versions_in_given_order(
+        self, skills, fake_langfuse
+    ):
+        """使えるスキルは、Langfuse から取った版（名前・版・説明・本文）を渡した順で返す."""
+        fake_langfuse.skill_versions[(MORNING_SKILL, "staging")] = 3
+
+        assert resolve_available_skills(skills) == [
+            LangfuseSkill(
+                name="good-night",
+                version=1,
+                description=NIGHT_DESCRIPTION,
+                body=NIGHT_BODY,
+            ),
+            LangfuseSkill(
+                name="good-morning",
+                version=3,
+                description=MORNING_DESCRIPTION,
+                body=MORNING_BODY,
+            ),
+        ]
 
     def test_loaded_skill_with_skill_capabilities_returns_loaded_skill_name(
         self, morning_run

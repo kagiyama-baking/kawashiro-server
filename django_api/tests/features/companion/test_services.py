@@ -34,6 +34,7 @@ from integrations.llm.exceptions import (
     LLMTimeoutError,
 )
 from integrations.llm.runtime import _LITELLM_PROFILE
+from integrations.llm.skills import resolve_skill
 from integrations.tts.client import TTSResult
 from integrations.tts.exceptions import TTSNetworkError
 from tests.fixtures.factories import AgentSkillFactory, CompanionConfigFactory
@@ -354,7 +355,7 @@ class TestSkillSpecified:
 
         _run(llm, skill="good-night")
 
-        night = config.skills.get(name="good-night")
+        night = resolve_skill(config.skills.get(name="good-night"))
         assert llm.requests[0].system_prompts == [
             "\n\n".join(
                 [

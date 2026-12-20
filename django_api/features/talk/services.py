@@ -2,15 +2,16 @@
 
 import logging
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from langfuse import observe
 
-from integrations.langfuse.client import langfuse_session
+from integrations.langfuse.client import LangfuseSkill, langfuse_session
 from integrations.llm.config import get_llm_settings
 from integrations.llm.prompts import resolve_prompt_text
 from integrations.llm.runtime import run_agent_sync, stream_text_sync
-from integrations.llm.skills import resolve_skill_body
+from integrations.llm.skills import resolve_skill
 from integrations.tts.client import TTSClient, TTSResult
 
 from .llm_agents import TALK_CHAT_AGENT, TALK_TITLE_AGENT, split_conversation
@@ -24,6 +25,20 @@ logger = logging.getLogger(__name__)
 
 # チャットのシーン（スキル）の本文の前に置く見出し
 SCENE_SECTION_HEADING = "# シーン設定"
+
+
+@dataclass(frozen=True)
+class ChatPrompt:
+    """確定したチャットのプロンプト.
+
+    Attributes:
+        system_prompt: system プロンプト（シーンがあれば、その節を足したもの）
+        scene: system プロンプトに本文を入れたシーンのスキル（Langfuse から取った版。
+            シーンがなければ None）
+    """
+
+    system_prompt: str
+    scene: LangfuseSkill | None = None
 
 
 class TalkService:
@@ -46,7 +61,7 @@ class TalkService:
 
     def prepare_chat_prompt(
         self, setting: "TalkSetting", skill: "AgentSkill | None" = None
-    ) -> str:
+    ) -> ChatPrompt:
         """チャットの system プロンプトを確定する（LLM を呼ぶ前の検証を含む）.
 
         LLM の設定を先に確かめ（Langfuse に問い合わせる前に止める）、Talk 設定の
@@ -60,7 +75,7 @@ class TalkService:
             skill: チャットのシーン（なしなら None）
 
         Returns:
-            system プロンプト（シーンがあれば、その節を足したもの）
+            system プロンプト（シーンがあれば、その節を足したもの）と、シーンのスキルの版
 
         Raises:
             LLMConfigurationError: LLM 設定がない場合
@@ -70,9 +85,11 @@ class TalkService:
         get_llm_settings("talk")
         system_prompt = resolve_prompt_text(setting.system_prompt)
         if skill is None:
-            return system_prompt
-        return (
-            f"{system_prompt}\n\n{SCENE_SECTION_HEADING}\n\n{resolve_skill_body(skill)}"
+            return ChatPrompt(system_prompt=system_prompt)
+        scene = resolve_skill(skill)
+        return ChatPrompt(
+            system_prompt=f"{system_prompt}\n\n{SCENE_SECTION_HEADING}\n\n{scene.body}",
+            scene=scene,
         )
 
     @observe(name="talk/chat", capture_input=False)

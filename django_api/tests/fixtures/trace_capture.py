@@ -101,7 +101,7 @@ def _run_talk():
     llm = ScriptedLLM("返信")
     service = TalkService()
     with TALK_CHAT_AGENT.override(model=llm.model):
-        system_prompt = service.prepare_chat_prompt(setting)
+        system_prompt = service.prepare_chat_prompt(setting).system_prompt
         list(
             service.stream_chat_reply(
                 system_prompt,
