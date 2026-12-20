@@ -11,15 +11,22 @@ from dataclasses import dataclass
 
 from django.utils import timezone
 from langfuse import get_client, observe
+from pydantic_ai import AgentRunResult
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.usage import UsageLimits
 
-from integrations.langfuse.client import langfuse_session
-from integrations.llm.config import get_llm_settings
+from integrations.langfuse.client import (
+    LangfuseSkill,
+    SkillUsage,
+    langfuse_session,
+    langfuse_skill_usage,
+)
+from integrations.llm.config import LLMSettings, get_llm_settings
 from integrations.llm.exceptions import LLMOutputError
 from integrations.llm.models import AgentSkill
 from integrations.llm.prompts import resolve_prompt_text
 from integrations.llm.runtime import run_agent_sync
+from integrations.llm.skills import resolve_skill
 from integrations.tts.client import TTSClient, TTSResult
 
 from .agent import COMPANION_AGENT, CompanionDeps, response_policy
@@ -27,7 +34,8 @@ from .exceptions import CompanionNotConfiguredError, UnknownSkillError
 from .models import CompanionConfig
 from .skills import (
     build_skill_capabilities,
-    loaded_skill,
+    loaded_skills,
+    resolve_available_skills,
     skill_instructions,
 )
 
@@ -68,6 +76,7 @@ def run_companion(prompt: str, skill: str | None = None) -> CompanionReply:
 
     設定・スキル・LLM の接続設定・システムプロンプトの確認で止まったときは、モデルを呼ばない。
     Langfuse のスパンの出力には、セリフと使ったスキルだけを記録する（音声は送らない）。
+    モデルが使えるスキルと、読み込んだスキルは、Langfuse の Skills の利用状況にも記録する。
     実行は、止まったときも含めて、その日の Langfuse のセッション（`companion/<日本時間の日付>`）
     に入れる。
 
@@ -111,30 +120,22 @@ def _run_companion(prompt: str, skill: str | None) -> CompanionReply:
     selected = None if skill is None else _find_skill(skills, skill)
     settings = get_llm_settings("companion")
     system_prompt = resolve_prompt_text(config.system_prompt)
-    instructions, capabilities = _instructions_and_capabilities(
+    instructions, capabilities, available = _instructions_and_capabilities(
         system_prompt, skills, selected
     )
 
-    result = run_agent_sync(
-        COMPANION_AGENT,
-        settings,
-        user_prompt=prompt,
-        instructions=instructions,
-        deps=CompanionDeps(area_code=config.area_code),
-        capabilities=capabilities,
-        usage_limits=UsageLimits(
-            request_limit=REQUEST_LIMIT, tool_calls_limit=TOOL_CALLS_LIMIT
-        ),
-        # ツールの回数だけを変える。出力の検証（agent.py）で作り直させるのは既定の 1 回のまま
-        retries={"tools": TOOL_RETRIES},
-        run_timeout=RUN_TIMEOUT,
-    )
-    text = (result.output or "").strip()
-    if not text:
-        raise LLMOutputError("LLMの応答に本文がありませんでした")
-    used_skill = (
-        selected.name if selected is not None else loaded_skill(result.all_messages())
-    )
+    # 使えるスキルを伝えている間に、モデルを実行し、スキルの読み込みを記録する
+    with langfuse_skill_usage(available) as usage:
+        if selected is not None:
+            # 指定したスキルは、本文を指示に入れた時点で読み込みとする
+            usage.record_load(available[0])
+        result = _run_agent(config, settings, prompt, instructions, capabilities)
+        text = (result.output or "").strip()
+        if not text:
+            raise LLMOutputError("LLMの応答に本文がありませんでした")
+        loaded = [] if selected is not None else loaded_skills(result.all_messages())
+        _record_loads(usage, available, loaded)
+    used_skill = selected.name if selected is not None else next(iter(loaded), None)
     logger.info("Companion の応答を生成: skill=%s %d文字", used_skill, len(text))
 
     _record_output(text, used_skill)
@@ -170,25 +171,64 @@ def _instructions_and_capabilities(
     system_prompt: str,
     skills: Sequence[AgentSkill],
     selected: AgentSkill | None,
-) -> tuple[str, list[Capability[CompanionDeps]]]:
-    """実行の指示と、実行に渡す capability を決める.
+) -> tuple[str, list[Capability[CompanionDeps]], list[LangfuseSkill]]:
+    """実行の指示と、実行に渡す capability と、モデルが使えるスキルを決める.
 
     指示はシステムプロンプト → 方針の順。スキルを指定したときは、その本文の節
-    （`skill_instructions`。ここで本文を Langfuse から取る）を末尾に足し、capability は
-    渡さない。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability。ここで
-    説明と本文を Langfuse から取り、取れないスキルは外す）にし、使えるスキルがあるとき
-    だけ方針に読み込みの一文を入れる。
+    （`skill_instructions`）を末尾に足し、capability は渡さない（使えるスキルは、指定した
+    スキルだけ）。指定しないときは設定で選んだ有効なスキルを一覧（遅延 capability）にし、
+    使えるスキルがあるときだけ方針に読み込みの一文を入れる。どちらも、スキルの説明と本文は
+    ここで Langfuse から取る（指定したスキルが取れなければ例外、一覧のスキルは取れない
+    ものを外す）。
     """
     if selected is not None:
+        resolved = resolve_skill(selected)
         sections = (
             system_prompt,
             response_policy(can_load_skills=False),
-            skill_instructions(selected),
+            skill_instructions(resolved),
         )
-        return "\n\n".join(sections), []
-    capabilities = build_skill_capabilities(skills)
-    sections = (system_prompt, response_policy(can_load_skills=bool(capabilities)))
-    return "\n\n".join(sections), capabilities
+        return "\n\n".join(sections), [], [resolved]
+    available = resolve_available_skills(skills)
+    sections = (system_prompt, response_policy(can_load_skills=bool(available)))
+    return "\n\n".join(sections), build_skill_capabilities(available), available
+
+
+def _run_agent(
+    config: CompanionConfig,
+    settings: LLMSettings,
+    prompt: str,
+    instructions: str,
+    capabilities: Sequence[Capability[CompanionDeps]],
+) -> AgentRunResult[str]:
+    """COMPANION_AGENT を、実行の上限（リクエスト・ツール・時間）を付けて 1 回実行する."""
+    return run_agent_sync(
+        COMPANION_AGENT,
+        settings,
+        user_prompt=prompt,
+        instructions=instructions,
+        deps=CompanionDeps(area_code=config.area_code),
+        capabilities=capabilities,
+        usage_limits=UsageLimits(
+            request_limit=REQUEST_LIMIT, tool_calls_limit=TOOL_CALLS_LIMIT
+        ),
+        # ツールの回数だけを変える。出力の検証（agent.py）で作り直させるのは既定の 1 回のまま
+        retries={"tools": TOOL_RETRIES},
+        run_timeout=RUN_TIMEOUT,
+    )
+
+
+def _record_loads(
+    usage: SkillUsage, available: Sequence[LangfuseSkill], names: Sequence[str]
+) -> None:
+    """モデルが `load_capability` で読み込んだスキルを、読み込んだ順に Langfuse に記録する.
+
+    Langfuse は PydanticAI の `load_capability` を読み込みと数えないので、ここで記録する。
+    """
+    by_name = {skill.name: skill for skill in available}
+    for name in names:
+        if name in by_name:
+            usage.record_load(by_name[name])
 
 
 def _record_output(text: str, skill: str | None) -> None:

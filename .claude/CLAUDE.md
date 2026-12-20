@@ -16,7 +16,7 @@ kawashiro-server/
 │   ├── health/              # ヘルスチェック（ミドルウェア方式、ALLOWED_HOSTS検証前に応答）
 │   ├── integrations/        # 外部サービス連携
 │   │   ├── llm/             # LiteLLM Proxy経由のPydanticAI実行基盤・接続設定・全エージェント共有のプロンプト（Prompts）とスキル（Agent Skills）。admin のグループ「AI設定」
-│   │   ├── langfuse/        # Langfuse 連携（プロンプトとスキルの取得・セッションの伝播）。モデルなし（migration の履歴のために残す）
+│   │   ├── langfuse/        # Langfuse 連携（プロンプトとスキルの取得・セッションの伝播・スキルの利用状況の記録）。モデルなし（migration の履歴のために残す）
 │   │   ├── msgraph/         # Microsoft Graph API設定・クライアント（証明書認証）
 │   │   ├── onedrive/        # OneDrive連携API
 │   │   ├── outlook/         # Outlook Calendar連携API
@@ -62,7 +62,7 @@ kawashiro-server/
 | 初期セットアップ（createsuperuser → admin 投入順 → 定期タスク登録） | `docs/initial-setup.md` |
 | Claude Code の定期実行のループ（daily-triage・handle-request）の予定タスクの設定・依頼の書き方・dry-run・判定の読み方 | `docs/loops.md`（手順の正は `.claude/loops/` と `.claude/skills/run-loop/SKILL.md`） |
 | API 一覧（アプリ × エンドポイント）・管理画面ガイド | `django_api/README.md` |
-| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・Langfuse のプロンプトとスキルの取得（キャッシュ・取れないときの扱い）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
+| LLM/LiteLLM/Langfuse 3 レイヤ・admin 設定モデル（Prompts の Prompt・Agent Skills の AgentSkill を含む）・Langfuse のプロンプトとスキルの取得（キャッシュ・取れないときの扱い）・Langfuse への記録（Sessions・Skills の利用状況）・プロンプト命名規約 | `django_api/integrations/llm/README.md` |
 | Talk 設定（TalkSetting）・チャットセッション仕様（SSE のイベント・失敗と停止の挙動） | `django_api/features/talk/README.md` |
 | メディア変換の制限値 | `django_api/features/media/README.md` |
 | HN Agent アーキテクチャ・プロンプト変数・Celery タスク | `django_api/features/hn_agent/README.md` |
@@ -173,7 +173,7 @@ django_api/tests/
 ├── conftest.py              # 共通フィクスチャ（APIClient, User, Token等）+ 実 LLM・Langfuse へのガード
 ├── fixtures/
 │   ├── factories.py         # factory-boy ファクトリ（UserFactory等）
-│   ├── langfuse.py          # Langfuse のプロンプトとスキルの取得の代役（FakeLangfuse）と、HTTP 層だけの代役（LangfuseHttp）
+│   ├── langfuse.py          # Langfuse のプロンプトとスキルの取得・スキルの読み込みの記録の代役（FakeLangfuse）と、HTTP 層だけの代役（LangfuseHttp）
 │   ├── langfuse_skill_version.json  # 本物の Langfuse から取ったスキルの版の応答（確認用のスキル。ID は伏せた）
 │   ├── llm.py               # LLM の代役（ScriptedLLM）
 │   ├── migrations.py        # migration のテストのヘルパ（DB に当たっている時点のモデルを引く）
@@ -279,7 +279,7 @@ llm.requests[1].system_prompts  # system の本文の並び（指示の各部分
 
 ストリーミングの流し方は、`ScriptedLLM` では `stream_of("途中", hang=True)`（`gap` / `raises` も指定できる）、`fake_litellm` では `litellm_stream(...)` / `LiteLLMStreamBody` で指定します。切断は `response.close()` で再現します（`tests/fixtures/sse.py` の `SSEReader.disconnect`）。
 
-Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。スキル（Agent Skills）の本文は、同じく `langfuse_skills` の `(スキル名, ラベル) → SKILL.md の本文` の dict に入れます（代役が frontmatter を付けて返す。`---` で始まる値は、そのまま `SKILL.md` の内容になる）。取ったスキルのキャッシュ（`integrations/langfuse/client.py`。プロセス内）は、`tests/conftest.py` がテストの前後で空にします。Langfuse に届かない状態は `langfuse_unreachable` で再現します（テストの途中から届かなくするときは `fake_langfuse.unreachable = True`）。スキルの版の番号は `fake_langfuse.skill_versions` の `(スキル名, ラベル) → 版` に入れます（入れなければ 1）。
+Langfuse のプロンプトの取得は、`tests/conftest.py` の `langfuse_prompts` で代役にします（Companion のテスト `tests/features/companion/` では、その `conftest.py` が autouse にしている。HN Agent のテストでは `tests/features/hn_agent/conftest.py` の `hn_langfuse_prompts` が 8 本の本文を入れて autouse にしている）。`(プロンプト名, ラベル) → 本文` の dict に入れたものだけを返し、ない名前・ラベルは SDK と同じ `NotFoundError` です。フォールバックはないので、設定が使うプロンプト（Prompts の `Prompt`。名前がそのまま Langfuse のプロンプト名）の本文も、テストで dict に入れます（入れなければ `PromptUnavailableError`）。スキル（Agent Skills）の本文は、同じく `langfuse_skills` の `(スキル名, ラベル) → SKILL.md の本文` の dict に入れます（代役が frontmatter を付けて返す。`---` で始まる値は、そのまま `SKILL.md` の内容になる）。取ったスキルのキャッシュ（`integrations/langfuse/client.py`。プロセス内）は、`tests/conftest.py` がテストの前後で空にします。Langfuse に届かない状態は `langfuse_unreachable` で再現します（テストの途中から届かなくするときは `fake_langfuse.unreachable = True`）。スキルの版の番号は `fake_langfuse.skill_versions` の `(スキル名, ラベル) → 版` に入れます（入れなければ 1）。スキルの読み込みの記録（`SkillUsage.record_load` が作る `loadSkill` の観測）は、`fake_langfuse.observations` に `start_observation` の引数の dict で貯まります（作られた順。スパンに付く使えるスキルの一覧や親子関係は、計装を有効にして実行する `tests/integrations/llm/test_tracing.py` で確かめる）。
 
 `FakeLangfuse` は SDK の応答の解釈を通りません。スキルの取得で送る内容・応答の解釈・SDK の再試行を確かめるテストでは `langfuse_http` を使います。本物の Langfuse から取った応答は `tests/fixtures/langfuse.py` の `recorded_skill_version()` で読めます。
 

@@ -33,7 +33,7 @@ LLM 呼び出しは LiteLLM Proxy 経由でプロバイダー非依存、観測�
     - 🔐 **User**: ユーザー認証・管理機能
     - **integrations/** - 外部サービス連携
         - 🤖 **LLM**: LiteLLM Proxy 経由の LLM クライアント（プロバイダー非依存・Langfuse 自動トレース）と、全エージェントで共有する Prompts（`Prompt`。HN Agent / Talk 設定 / Companion のシステムプロンプトが選ぶ）・Agent Skills（Companion のスキル・Talk のシーン）
-        - 🔭 **Langfuse**: プロンプトの本文の取得（Prompts の本文は同じ名前の Langfuse の text プロンプト、Agent Skills の本文は同じ名前の Langfuse のスキルの `SKILL.md`。フォールバックなし）+ Sessions 機能でチャット会話を集約観測
+        - 🔭 **Langfuse**: プロンプトの本文の取得（Prompts の本文は同じ名前の Langfuse の text プロンプト、Agent Skills の本文は同じ名前の Langfuse のスキルの `SKILL.md`。フォールバックなし）+ Sessions 機能でチャット会話を集約観測 + Skills の利用状況（使えたスキル・読み込んだスキル）の記録
         - 🔗 **MS Graph**: Microsoft Graph API 設定・認証・クライアント
         - ☁️ **OneDrive**: Microsoft OneDrive との統合機能
         - 📅 **Outlook**: Outlook Calendar 予定取得機能

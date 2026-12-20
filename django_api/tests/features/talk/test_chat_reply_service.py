@@ -1,11 +1,13 @@
 """TalkService のチャット応答（prepare_chat_prompt / stream_chat_reply）のテスト."""
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
-from features.talk.services import TalkService
+from features.talk.services import ChatPrompt, TalkService
+from integrations.langfuse.client import LangfuseSkill
 from integrations.langfuse.exceptions import LangfusePromptError, PromptUnavailableError
 from integrations.llm.exceptions import LLMClientError, LLMConfigurationError
 from tests.fixtures.factories import (
@@ -13,6 +15,7 @@ from tests.fixtures.factories import (
     PromptFactory,
     TalkSettingFactory,
 )
+from tests.fixtures.langfuse import FAKE_SKILL_DESCRIPTION
 from tests.fixtures.llm import LiteLLMStreamBody, litellm_stream, stream_of
 from tests.fixtures.sse import SEPARATE_DELTAS
 
@@ -20,6 +23,10 @@ SYSTEM_PROMPT = "あなたは親切なアシスタントです。"
 # シーン（スキル）の本文を置く Langfuse のスキルの名前（スキル名そのもの）
 SCENE_NAME = "talk-scene-cafe"
 SCENE_BODY = "カフェで向かい合って、ゆっくり話している。"
+# Langfuse から取ったシーンのスキルの版（`prepare_chat_prompt` が返すもの）
+SCENE = LangfuseSkill(
+    name=SCENE_NAME, version=4, description="カフェで話す場面", body=SCENE_BODY
+)
 
 
 @pytest.fixture(autouse=True)
@@ -43,11 +50,21 @@ def scene(langfuse_skills):
     return AgentSkillFactory(name=SCENE_NAME, label="staging")
 
 
-def _reply(messages: list[dict[str, str]] | None = None, **kwargs) -> list[str]:
+def _prompt(scene: LangfuseSkill | None = None) -> ChatPrompt:
+    """確定済みのプロンプト（シーンのスキルは、渡したときだけ持つ）."""
+    return ChatPrompt(system_prompt=SYSTEM_PROMPT, scene=scene)
+
+
+def _reply(
+    messages: list[dict[str, str]] | None = None,
+    *,
+    scene: LangfuseSkill | None = None,
+    **kwargs,
+) -> list[str]:
     """応答のストリームを最後まで読み、増分の並びを返す."""
     return list(
         TalkService().stream_chat_reply(
-            SYSTEM_PROMPT,
+            _prompt(scene),
             messages or [{"role": "user", "content": "hi"}],
             **kwargs,
         )
@@ -61,8 +78,10 @@ class TestPrepareChatPrompt:
     def test_prepare_chat_prompt_without_scene_returns_system_prompt(
         self, talk_llm_settings, chat_setting
     ):
-        """シーンがなければ、システムプロンプトの本文だけを返す."""
-        assert TalkService().prepare_chat_prompt(chat_setting) == SYSTEM_PROMPT
+        """シーンがなければ、システムプロンプトの本文だけを返す（シーンのスキルはなし）."""
+        assert TalkService().prepare_chat_prompt(chat_setting) == ChatPrompt(
+            system_prompt=SYSTEM_PROMPT, scene=None
+        )
 
     def test_prepare_chat_prompt_with_scene_appends_scene_section(
         self, talk_llm_settings, chat_setting, scene
@@ -70,7 +89,24 @@ class TestPrepareChatPrompt:
         """シーンがあれば、本文を「# シーン設定」の節としてシステムプロンプトの後ろに足す."""
         prompt = TalkService().prepare_chat_prompt(chat_setting, scene)
 
-        assert prompt == f"{SYSTEM_PROMPT}\n\n# シーン設定\n\n{SCENE_BODY}"
+        assert (
+            prompt.system_prompt == f"{SYSTEM_PROMPT}\n\n# シーン設定\n\n{SCENE_BODY}"
+        )
+
+    def test_prepare_chat_prompt_with_scene_returns_langfuse_skill_of_scene(
+        self, talk_llm_settings, chat_setting, scene, fake_langfuse
+    ):
+        """シーンがあれば、本文を取った Langfuse のスキルの版（名前・版・説明・本文）も返す."""
+        fake_langfuse.skill_versions[(SCENE_NAME, "staging")] = 4
+
+        prompt = TalkService().prepare_chat_prompt(chat_setting, scene)
+
+        assert prompt.scene == LangfuseSkill(
+            name=SCENE_NAME,
+            version=4,
+            description=FAKE_SKILL_DESCRIPTION,
+            body=SCENE_BODY,
+        )
 
     def test_prepare_chat_prompt_does_not_expand_variables(
         self, talk_llm_settings, langfuse_prompts, langfuse_skills
@@ -85,8 +121,8 @@ class TestPrepareChatPrompt:
             AgentSkillFactory(name=SCENE_NAME, label="staging"),
         )
 
-        assert "{{datetime}}" in prompt
-        assert "{{weather}}" in prompt
+        assert "{{datetime}}" in prompt.system_prompt
+        assert "{{weather}}" in prompt.system_prompt
 
     def test_prepare_chat_prompt_without_system_prompt_in_langfuse_raises_error(
         self, talk_llm_settings, chat_setting, langfuse_prompts
@@ -253,7 +289,7 @@ class TestStreamChatReply:
         body = LiteLLMStreamBody("途中", hang=True)
         fake = fake_litellm(body.response())
         stream = TalkService().stream_chat_reply(
-            SYSTEM_PROMPT, [{"role": "user", "content": "hi"}]
+            _prompt(), [{"role": "user", "content": "hi"}]
         )
 
         assert next(stream) == "途中"
@@ -261,6 +297,102 @@ class TestStreamChatReply:
 
         assert body.closed
         assert fake.clients[0].is_closed()
+
+
+@pytest.mark.django_db
+class TestStreamChatReplySkillUsage:
+    """シーンのスキルを、Langfuse の Skills の利用状況と talk/chat のスパンに記録する."""
+
+    @pytest.fixture
+    def usage(self):
+        """使えるスキルの伝播（`langfuse_skill_usage`）を差し替える."""
+        with patch("features.talk.services.langfuse_skill_usage") as mocked:
+            yield mocked
+
+    @pytest.fixture
+    def span(self):
+        """現在のスパン（talk/chat）の更新を差し替える."""
+        with patch("features.talk.services.get_client") as get_client:
+            yield get_client.return_value.update_current_span
+
+    def test_stream_chat_reply_with_scene_reports_scene_and_records_its_load(
+        self, chat_llm, usage, span
+    ):
+        """シーンがあれば、使えるスキルとして伝え、読み込みとして記録する."""
+        chat_llm.enqueue("OK")
+
+        deltas = _reply(scene=SCENE)
+
+        assert deltas == ["OK"]
+        usage.assert_called_once_with([SCENE])
+        recorder = usage.return_value.__enter__.return_value
+        recorder.record_load.assert_called_once_with(SCENE)
+        usage.return_value.__exit__.assert_called_once()
+
+    def test_stream_chat_reply_with_scene_records_skill_and_version_as_metadata(
+        self, chat_llm, usage, span
+    ):
+        """シーンがあれば、talk/chat のスパンのメタデータにスキル名と版を残す."""
+        chat_llm.enqueue("OK")
+
+        _reply(scene=SCENE)
+
+        span.assert_called_once_with(metadata={"skill": SCENE_NAME, "skill_version": 4})
+
+    def test_stream_chat_reply_with_scene_records_before_first_delta(
+        self, chat_llm, usage, span
+    ):
+        """シーンの記録は、応答を流す前に済ませる（途中で止められても残る）."""
+        chat_llm.enqueue(stream_of("途中", hang=True))
+        stream = TalkService().stream_chat_reply(
+            _prompt(SCENE), [{"role": "user", "content": "hi"}]
+        )
+
+        assert next(stream) == "途中"
+
+        usage.return_value.__enter__.return_value.record_load.assert_called_once()
+        span.assert_called_once()
+        stream.close()
+
+    def test_stream_chat_reply_without_scene_records_no_skill(
+        self, chat_llm, usage, span
+    ):
+        """シーンがなければ、使えるスキルは空で渡し、読み込みもメタデータも記録しない."""
+        chat_llm.enqueue("OK")
+
+        _reply()
+
+        usage.assert_called_once_with([])
+        usage.return_value.__enter__.return_value.record_load.assert_not_called()
+        span.assert_not_called()
+
+    def test_stream_chat_reply_when_recording_metadata_fails_only_warns(
+        self, chat_llm, usage, span, caplog
+    ):
+        """シーンのメタデータを記録できなくても、スキル名つきの warning を出すだけで応答は返す."""
+        chat_llm.enqueue("OK")
+        span.side_effect = RuntimeError("Langfuse に送れません")
+
+        with caplog.at_level(logging.WARNING, logger="features.talk.services"):
+            deltas = _reply(scene=SCENE)
+
+        assert deltas == ["OK"]
+        assert f"{SCENE_NAME} (Langfuse に送れません)" in caplog.text
+
+    def test_stream_chat_reply_closed_midway_stops_reporting_skills(
+        self, chat_llm, usage, span
+    ):
+        """途中で閉じても、使えるスキルの伝播を解除する."""
+        chat_llm.enqueue(stream_of("途中", hang=True))
+        stream = TalkService().stream_chat_reply(
+            _prompt(SCENE), [{"role": "user", "content": "hi"}]
+        )
+
+        next(stream)
+        usage.return_value.__exit__.assert_not_called()
+        stream.close()
+
+        usage.return_value.__exit__.assert_called_once()
 
 
 @pytest.mark.django_db
@@ -283,7 +415,7 @@ class TestStreamChatReplyLangfuseSession:
 
         with patch("langfuse.propagate_attributes") as mock_propagate:
             stream = TalkService().stream_chat_reply(
-                SYSTEM_PROMPT,
+                _prompt(),
                 [{"role": "user", "content": "hi"}],
                 session_id="abc-123",
             )
