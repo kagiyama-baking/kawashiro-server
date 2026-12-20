@@ -1,9 +1,9 @@
-"""Langfuse のプロンプト・スキルの取得とセッションの伝播."""
+"""Langfuse のプロンプト・スキルの取得と、セッション・スキルの記録."""
 
 import logging
 import re
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +20,9 @@ _FRONTMATTER = re.compile(
 )
 # 取ったスキルを使い回す時間（秒）。SDK のプロンプトのキャッシュの既定に合わせる
 SKILL_CACHE_TTL_SECONDS = 60
+# スキルの読み込みを記録するツールの観測の名前。Langfuse は、決まった名前のツールの観測だけを
+# スキルの読み込みと数える（loadSkill はその 1 つ。PydanticAI の load_capability は数えない）
+_SKILL_LOAD_TOOL = "loadSkill"
 # スキルの取得では、SDK に再試行させない。SDK の既定は 5xx・429 の応答で 2 回まで待って
 # 試し直す（`Retry-After` があれば 1 回に最大 60 秒）ので、リクエストの中で長く待ちうる。
 # 失敗したら、前に取ったものを返すか、その場で例外にする。1 回の取得は SDK のタイムアウト
@@ -244,15 +247,77 @@ def langfuse_session(session_id: str | None) -> Iterator[None]:
     Args:
         session_id: Langfuse のセッション ID（例: チャットセッションの UUID）
     """
+    attributes = {"session_id": str(session_id)} if session_id else {}
+    with _propagating("session_id", attributes):
+        yield
+
+
+@contextmanager
+def langfuse_skills(skills: Sequence[LangfuseSkill]) -> Iterator[None]:
+    """中で実行する処理の観測に、使えるスキル（名前と版）を伝える.
+
+    Langfuse の Skills の利用状況（スキルの版ごとの Available）に数えられるようにする
+    もの。Langfuse は、生成の観測に付いた一覧を数える。伝播は、入った時点の現在の
+    スパンと、中で始まるスパン（PydanticAI の生成のスパンを含む）に付く。スキルの
+    読み込み（Loaded）は、この中で `record_skill_load` を呼んで記録する。
+
+    `skills` が空なら何もしない（空の一覧は送らない）。伝播の開始・解除に失敗しても
+    warning ログを出すだけで、本処理は続ける（本処理の例外はそのまま送出する）。
+
+    Args:
+        skills: モデルが使えるスキル（Langfuse から取った版）
+    """
+    available = [{"name": skill.name, "version": skill.version} for skill in skills]
+    attributes = {"skills_available": available} if available else {}
+    with _propagating("skills_available", attributes):
+        yield
+
+
+def record_skill_load(skill: LangfuseSkill) -> None:
+    """スキルの本文をモデルに渡したことを、Langfuse に読み込みとして記録する.
+
+    現在のスパンの配下に、`loadSkill` という名前のツールの観測を 1 つ作って閉じる
+    （入力はスキル名、出力は名前と版。本文は生成の入力に入っているので、ここには
+    入れない）。Langfuse は、この観測に付いた使えるスキルの一覧から版を引くので、
+    `langfuse_skills` の中で呼ぶ。記録に失敗しても warning ログを出すだけで、例外に
+    しない。
+
+    Args:
+        skill: 本文をモデルに渡したスキル（Langfuse から取った版）
+    """
+    try:
+        from langfuse import get_client
+
+        get_client().start_observation(
+            name=_SKILL_LOAD_TOOL,
+            as_type="tool",
+            input={"name": skill.name},
+            output={"name": skill.name, "version": skill.version},
+        ).end()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Langfuse にスキルの読み込みを記録できませんでした: %s (%s)",
+            skill.name,
+            exc,
+        )
+
+
+@contextmanager
+def _propagating(label: str, attributes: Mapping[str, Any]) -> Iterator[None]:
+    """中で実行する処理の観測に、Langfuse の属性を伝播する（失敗しても本処理は続ける）.
+
+    `attributes` が空なら何もしない。伝播の開始・解除に失敗したら、`label` を付けた
+    warning ログを出す。
+    """
     context = None
-    if session_id:
+    if attributes:
         try:
             from langfuse import propagate_attributes
 
-            context = propagate_attributes(session_id=str(session_id))
+            context = propagate_attributes(**attributes)
             context.__enter__()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Langfuse session_id 設定失敗: %s", exc)
+            logger.warning("Langfuse %s 設定失敗: %s", label, exc)
             context = None
     try:
         yield
@@ -261,4 +326,4 @@ def langfuse_session(session_id: str | None) -> Iterator[None]:
             try:
                 context.__exit__(None, None, None)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Langfuse session_id 解除失敗: %s", exc)
+                logger.warning("Langfuse %s 解除失敗: %s", label, exc)
