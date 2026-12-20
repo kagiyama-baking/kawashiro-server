@@ -8,7 +8,7 @@ LLM の接続設定は DB を読まないテスト用のもの（サービス名
 
 import logging
 from datetime import UTC, datetime
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -759,9 +759,13 @@ class TestLangfuseSession:
         reply = _run(_scripted("おはよう！"))
 
         assert reply.text == "おはよう！"
-        propagate_attributes.assert_called_once_with(session_id="companion/2026-11-08")
-        propagate_attributes.return_value.__enter__.assert_called_once_with()
-        propagate_attributes.return_value.__exit__.assert_called_once()
+        # 最初に入るのがセッション（その中で、使えるスキルの伝播にも入る）
+        assert propagate_attributes.call_args_list[0] == call(
+            session_id="companion/2026-11-08"
+        )
+        context = propagate_attributes.return_value
+        assert context.__enter__.call_count == propagate_attributes.call_count
+        assert context.__exit__.call_count == propagate_attributes.call_count
 
     def test_run_companion_stopped_before_model_still_runs_in_session(
         self, db, propagate_attributes, after_midnight_in_japan
@@ -790,3 +794,104 @@ class TestLangfuseSession:
         assert "Langfuse session_id 設定失敗: Langfuse に送れません" in _logged(
             caplog, logging.WARNING, logger=LANGFUSE_CLIENT
         )
+
+
+class TestLangfuseSkillUsage:
+    """Langfuse の Skills の利用状況（使えるスキルと、読み込んだスキル）の記録."""
+
+    @pytest.fixture
+    def usage(self):
+        """使えるスキルの伝播と読み込みの記録を差し替える（呼ばれた順は `mock_calls` で見る）."""
+        recorder = MagicMock()
+        with (
+            patch(f"{SERVICES}.langfuse_skills", recorder.available),
+            patch(f"{SERVICES}.record_skill_load", recorder.load),
+        ):
+            yield recorder
+
+    @staticmethod
+    def _reported(usage) -> list[tuple[str, int]]:
+        """使えるスキルとして伝えた（名前, 版）の並び."""
+        (reported,) = usage.available.call_args.args
+        return [(skill.name, skill.version) for skill in reported]
+
+    def test_run_companion_reports_catalog_skills_with_langfuse_versions(
+        self, config, usage, fake_langfuse
+    ):
+        """自動選択では、一覧に載せたスキル（有効で Langfuse から取れたもの）を版つきで伝える."""
+        morning = config.skills.get(name="good-morning")
+        fake_langfuse.skill_versions[(morning.name, morning.label)] = 3
+
+        _run(_scripted("おはよう！"))
+
+        usage.available.assert_called_once()
+        assert self._reported(usage) == [("good-morning", 3), ("good-night", 1)]
+
+    def test_run_companion_records_loaded_skill_while_reporting_skills(
+        self, config, usage
+    ):
+        """モデルが読み込んだスキルを、使えるスキルを伝えている間に、読み込みとして記録する."""
+        reply = _run(_scripted(load_capability("good-morning"), "おはよう！"))
+
+        assert reply.skill == "good-morning"
+        (loaded,) = usage.load.call_args.args
+        assert loaded.name == "good-morning"
+        names = [name for name, _, _ in usage.mock_calls]
+        assert names == [
+            "available",
+            "available().__enter__",
+            "load",
+            "available().__exit__",
+        ]
+
+    def test_run_companion_without_loading_skill_records_no_load(self, config, usage):
+        """モデルがスキルを読み込まなければ、読み込みは記録しない（使えるスキルは伝える）."""
+        _run(_scripted("こんにちは"))
+
+        usage.available.assert_called_once()
+        usage.load.assert_not_called()
+
+    def test_run_companion_with_skill_reports_and_records_only_that_skill(
+        self, config, usage, fake_langfuse
+    ):
+        """スキルを指定した実行では、指定したスキルだけを伝え、読み込みとして記録する."""
+        night = config.skills.get(name="good-night")
+        fake_langfuse.skill_versions[(night.name, night.label)] = 2
+
+        _run(_scripted("おやすみ！"), skill="good-night")
+
+        assert self._reported(usage) == [("good-night", 2)]
+        (loaded,) = usage.load.call_args.args
+        assert (loaded.name, loaded.version) == ("good-night", 2)
+
+    def test_run_companion_leaves_unavailable_skill_out_of_reported_skills(
+        self, config, usage, langfuse_skills
+    ):
+        """Langfuse から取れずに一覧から外したスキルは、使えるスキルとして伝えない."""
+        night = config.skills.get(name="good-night")
+        del langfuse_skills[(night.name, night.label)]
+
+        _run(_scripted("こんにちは"))
+
+        assert self._reported(usage) == [("good-morning", 1)]
+
+    def test_run_companion_without_enabled_skills_reports_no_skills(
+        self, langfuse_prompts, usage
+    ):
+        """有効なスキルがなければ、使えるスキルは空で渡す（伝播は始めない）."""
+        _active_config(langfuse_prompts, skills=[])
+
+        _run(_scripted("こんにちは"))
+
+        assert self._reported(usage) == []
+        usage.load.assert_not_called()
+
+    def test_run_companion_with_empty_output_records_no_load_and_stops_reporting(
+        self, config, usage
+    ):
+        """応答の本文が空で失敗した実行では、読み込みを記録せず、伝播は解除する."""
+        with pytest.raises(LLMOutputError):
+            _run(_scripted(load_capability("good-morning"), ""))
+
+        usage.load.assert_not_called()
+        usage.available.return_value.__exit__.assert_called_once()

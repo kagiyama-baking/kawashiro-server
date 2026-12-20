@@ -14,7 +14,12 @@ from langfuse import get_client, observe
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.usage import UsageLimits
 
-from integrations.langfuse.client import LangfuseSkill, langfuse_session
+from integrations.langfuse.client import (
+    LangfuseSkill,
+    langfuse_session,
+    langfuse_skills,
+    record_skill_load,
+)
 from integrations.llm.config import get_llm_settings
 from integrations.llm.exceptions import LLMOutputError
 from integrations.llm.models import AgentSkill
@@ -70,6 +75,7 @@ def run_companion(prompt: str, skill: str | None = None) -> CompanionReply:
 
     設定・スキル・LLM の接続設定・システムプロンプトの確認で止まったときは、モデルを呼ばない。
     Langfuse のスパンの出力には、セリフと使ったスキルだけを記録する（音声は送らない）。
+    モデルが使えるスキルと、読み込んだスキルは、Langfuse の Skills の利用状況にも記録する。
     実行は、止まったときも含めて、その日の Langfuse のセッション（`companion/<日本時間の日付>`）
     に入れる。
 
@@ -113,30 +119,35 @@ def _run_companion(prompt: str, skill: str | None) -> CompanionReply:
     selected = None if skill is None else _find_skill(skills, skill)
     settings = get_llm_settings("companion")
     system_prompt = resolve_prompt_text(config.system_prompt)
-    instructions, capabilities, _available = _instructions_and_capabilities(
+    instructions, capabilities, available = _instructions_and_capabilities(
         system_prompt, skills, selected
     )
 
-    result = run_agent_sync(
-        COMPANION_AGENT,
-        settings,
-        user_prompt=prompt,
-        instructions=instructions,
-        deps=CompanionDeps(area_code=config.area_code),
-        capabilities=capabilities,
-        usage_limits=UsageLimits(
-            request_limit=REQUEST_LIMIT, tool_calls_limit=TOOL_CALLS_LIMIT
-        ),
-        # ツールの回数だけを変える。出力の検証（agent.py）で作り直させるのは既定の 1 回のまま
-        retries={"tools": TOOL_RETRIES},
-        run_timeout=RUN_TIMEOUT,
-    )
-    text = (result.output or "").strip()
-    if not text:
-        raise LLMOutputError("LLMの応答に本文がありませんでした")
-    used_skill = (
-        selected.name if selected is not None else loaded_skill(result.all_messages())
-    )
+    # 使えるスキルを伝えている間に、モデルを実行し、使ったスキルの読み込みを記録する
+    with langfuse_skills(available):
+        result = run_agent_sync(
+            COMPANION_AGENT,
+            settings,
+            user_prompt=prompt,
+            instructions=instructions,
+            deps=CompanionDeps(area_code=config.area_code),
+            capabilities=capabilities,
+            usage_limits=UsageLimits(
+                request_limit=REQUEST_LIMIT, tool_calls_limit=TOOL_CALLS_LIMIT
+            ),
+            # ツールの回数だけを変える。出力の検証（agent.py）で作り直させるのは既定の 1 回のまま
+            retries={"tools": TOOL_RETRIES},
+            run_timeout=RUN_TIMEOUT,
+        )
+        text = (result.output or "").strip()
+        if not text:
+            raise LLMOutputError("LLMの応答に本文がありませんでした")
+        used_skill = (
+            selected.name
+            if selected is not None
+            else loaded_skill(result.all_messages())
+        )
+        _record_skill_load(available, used_skill)
     logger.info("Companion の応答を生成: skill=%s %d文字", used_skill, len(text))
 
     _record_output(text, used_skill)
@@ -193,6 +204,17 @@ def _instructions_and_capabilities(
     available = resolve_available_skills(skills)
     sections = (system_prompt, response_policy(can_load_skills=bool(available)))
     return "\n\n".join(sections), build_skill_capabilities(available), available
+
+
+def _record_skill_load(available: Sequence[LangfuseSkill], name: str | None) -> None:
+    """使ったスキルを、Langfuse に読み込みとして記録する（使わなかったら何もしない）.
+
+    使ったスキルは、指定したスキルか、モデルが `load_capability` で読み込んだスキル。
+    Langfuse は PydanticAI の `load_capability` を読み込みと数えないので、ここで記録する。
+    """
+    used = next((skill for skill in available if skill.name == name), None)
+    if used is not None:
+        record_skill_load(used)
 
 
 def _record_output(text: str, skill: str | None) -> None:
