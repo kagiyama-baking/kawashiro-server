@@ -10,8 +10,7 @@ from langfuse import get_client, observe
 from integrations.langfuse.client import (
     LangfuseSkill,
     langfuse_session,
-    langfuse_skills,
-    record_skill_load,
+    langfuse_skill_usage,
 )
 from integrations.llm.config import get_llm_settings
 from integrations.llm.prompts import resolve_prompt_text
@@ -97,14 +96,14 @@ class TalkService:
             scene=scene,
         )
 
+    # 入力は記録しない（会話の本文と、シーンの本文を持つ prompt を Langfuse のスパンに残さない）
     @observe(name="talk/chat", capture_input=False)
     def stream_chat_reply(
         self,
-        system_prompt: str,
+        prompt: ChatPrompt,
         messages: list[dict[str, str]],
         *,
         session_id: str | None = None,
-        scene: LangfuseSkill | None = None,
     ) -> Iterator[str]:
         """過去の会話を引き継いで応答を生成し、本文の増分を順に返す.
 
@@ -112,16 +111,16 @@ class TalkService:
         展開しない）。本文のない応答は増分なしで正常に終わる。`close()` で閉じると
         LLM への接続もその場で閉じる。
 
-        シーンがあれば、Langfuse にそのスキルを記録する（Skills の利用状況の「使えた」と
-        「読み込んだ」、talk/chat のスパンのメタデータ `skill`・`skill_version`）。
+        シーンがあれば、応答を流す前に、Langfuse にそのスキルを記録する（Skills の利用状況の
+        「使えた」と「読み込んだ」、talk/chat のスパンのメタデータ `skill`・`skill_version`）。
+        本文を system プロンプトに入れてモデルに渡すので、その時点で読み込みとする（モデルの
+        呼び出しが失敗しても残る）。
 
         Args:
-            system_prompt: `prepare_chat_prompt` で確定した system プロンプト
+            prompt: `prepare_chat_prompt` で確定したプロンプト（system プロンプトとシーン）
             messages: 会話履歴 `[{"role": "user"|"assistant", "content": ...}]`。
                 末尾は user メッセージ
             session_id: Langfuse のセッション ID（チャットセッションの UUID）
-            scene: system プロンプトに本文を入れたシーンのスキル（`prepare_chat_prompt` が
-                返した版。シーンがなければ None）
 
         Yields:
             本文の増分
@@ -132,15 +131,17 @@ class TalkService:
         """
         logger.info("チャット応答を生成: messages=%d件", len(messages))
         history, user_prompt = split_conversation(messages)
+        scene = prompt.scene
         available = [] if scene is None else [scene]
-        with langfuse_session(session_id), langfuse_skills(available):
+        with langfuse_session(session_id), langfuse_skill_usage(available) as usage:
             if scene is not None:
-                _record_scene(scene)
+                usage.record_load(scene)
+                _record_scene_metadata(scene)
             yield from stream_text_sync(
                 TALK_CHAT_AGENT,
                 get_llm_settings("talk"),
                 user_prompt=user_prompt,
-                deps=system_prompt,
+                deps=prompt.system_prompt,
                 message_history=history,
                 max_tokens=self.CHAT_MAX_OUTPUT_TOKENS,
             )
@@ -224,16 +225,16 @@ class TalkService:
         return tts_result
 
 
-def _record_scene(scene: LangfuseSkill) -> None:
-    """シーンのスキルを Langfuse に記録する（talk/chat のスパンの中で、応答を流す前に呼ぶ）.
+def _record_scene_metadata(scene: LangfuseSkill) -> None:
+    """シーンのスキル名と版を、現在のスパン（talk/chat）のメタデータに残す.
 
-    本文を system プロンプトに入れてモデルに渡すので、読み込みとして記録し、スパンの
-    メタデータにスキル名と版を残す。記録に失敗しても warning ログを出すだけで、応答は続ける。
+    記録に失敗しても warning ログを出すだけで、応答は続ける。
     """
-    record_skill_load(scene)
     try:
         get_client().update_current_span(
             metadata={"skill": scene.name, "skill_version": scene.version}
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Langfuse にシーンのスキルを記録できませんでした: %s", exc)
+        logger.warning(
+            "Langfuse にシーンのスキルを記録できませんでした: %s (%s)", scene.name, exc
+        )

@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 
 from features.talk.chat_turn import ChatTurnRunner
 from features.talk.models import ChatMessage, ChatSession
-from features.talk.services import TalkService
+from features.talk.services import ChatPrompt, TalkService
 from features.talk.views._common import SESSION_MAX_MESSAGES
 from integrations.tts.exceptions import TTSTimeoutError
 from tests.fixtures.sse import (
@@ -426,7 +426,11 @@ class TestModeSwitch:
             yield "done", {}
 
         with (
-            patch.object(TalkService, "prepare_chat_prompt", return_value="s"),
+            patch.object(
+                TalkService,
+                "prepare_chat_prompt",
+                return_value=ChatPrompt(system_prompt="s"),
+            ),
             patch.object(ChatTurnRunner, "events", events),
         ):
             response = auth_client.post(

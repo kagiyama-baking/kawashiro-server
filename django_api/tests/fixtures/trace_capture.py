@@ -19,6 +19,8 @@ COMPANION_SESSION_ID = "companion/2026-11-07"
 # シーン付きの Talk のチャットの、セッション ID と、シーンのスキル（Langfuse から取った版の代役）
 TALK_SCENE_SESSION_ID = "scene-session"
 TALK_SCENE = {"name": "talk-scene-cafe", "version": 2}
+# スキル付きの実行がすべて終わった後に流す、シーンのない Talk のチャットのセッション ID
+TALK_AFTER_SKILLS_SESSION_ID = "after-skills-session"
 
 
 def _span_to_dict(span) -> dict:
@@ -104,10 +106,10 @@ def _run_talk():
     llm = ScriptedLLM("返信")
     service = TalkService()
     with TALK_CHAT_AGENT.override(model=llm.model):
-        system_prompt = service.prepare_chat_prompt(setting).system_prompt
+        prompt = service.prepare_chat_prompt(setting)
         list(
             service.stream_chat_reply(
-                system_prompt,
+                prompt,
                 [{"role": "user", "content": "hi"}],
                 session_id="trace-session",
             )
@@ -117,7 +119,7 @@ def _run_talk():
 def _run_talk_with_scene():
     """シーン付きの Talk のチャットをストリーミングで実行する（シーンのスキルは取得済みの版を渡す）."""
     from features.talk.llm_agents import TALK_CHAT_AGENT
-    from features.talk.services import TalkService
+    from features.talk.services import ChatPrompt, TalkService
     from integrations.langfuse.client import LangfuseSkill
     from tests.fixtures.llm import ScriptedLLM
 
@@ -126,10 +128,26 @@ def _run_talk_with_scene():
     with TALK_CHAT_AGENT.override(model=llm.model):
         list(
             TalkService().stream_chat_reply(
-                "s",
+                ChatPrompt(system_prompt="s", scene=scene),
                 [{"role": "user", "content": "hi"}],
                 session_id=TALK_SCENE_SESSION_ID,
-                scene=scene,
+            )
+        )
+
+
+def _run_talk_after_skills():
+    """スキル付きの実行の後に、シーンのない Talk のチャットを実行する（一覧が残っていないことを見る）."""
+    from features.talk.llm_agents import TALK_CHAT_AGENT
+    from features.talk.services import ChatPrompt, TalkService
+    from tests.fixtures.llm import ScriptedLLM
+
+    llm = ScriptedLLM("返信")
+    with TALK_CHAT_AGENT.override(model=llm.model):
+        list(
+            TalkService().stream_chat_reply(
+                ChatPrompt(system_prompt="s"),
+                [{"role": "user", "content": "hi"}],
+                session_id=TALK_AFTER_SKILLS_SESSION_ID,
             )
         )
 
@@ -141,7 +159,7 @@ def _run_talk_through_litellm():
     """
     from pydantic_ai.models import override_allow_model_requests
 
-    from features.talk.services import TalkService
+    from features.talk.services import ChatPrompt, TalkService
     from tests.fixtures.llm import FakeLiteLLM, LiteLLMStreamBody, litellm_stream
 
     fake = FakeLiteLLM(
@@ -162,8 +180,11 @@ def _run_talk_through_litellm():
         patch("integrations.llm.runtime.AsyncOpenAI", side_effect=fake.build_client),
         override_allow_model_requests(True),
     ):
-        list(service.stream_chat_reply("s", messages, session_id="litellm-session"))
-        stream = service.stream_chat_reply("s", messages, session_id="stopped-session")
+        prompt = ChatPrompt(system_prompt="s")
+        list(service.stream_chat_reply(prompt, messages, session_id="litellm-session"))
+        stream = service.stream_chat_reply(
+            prompt, messages, session_id="stopped-session"
+        )
         next(stream)
         stream.close()
 
@@ -245,6 +266,7 @@ def main() -> None:
         _run_talk_through_litellm()
         _run_companion()
         _run_talk_with_scene()
+        _run_talk_after_skills()
 
     client.flush()
     json.dump(

@@ -99,8 +99,8 @@ def build_skill_capabilities(
     ]
 
 
-def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:
-    """最初に読み込みに成功したスキルの名前を返す（なければ None）.
+def loaded_skills(messages: Sequence[ModelMessage]) -> list[str]:
+    """読み込みに成功したスキルの名前を、読み込んだ順にすべて返す.
 
     モデルの `load_capability` の呼び出しは `LoadCapabilityCallPart` になり、成功した戻り値だけが
     `LoadCapabilityReturnPart` になる（不明な名前・読み込み済みなどの失敗は、再試行を求める
@@ -110,7 +110,7 @@ def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:
         messages: 実行の履歴（`AgentRunResult.all_messages()` など）
 
     Returns:
-        スキル名（capability の id）
+        スキル名（capability の id）の並び
     """
     parts = [part for message in messages for part in message.parts]
     requested = {
@@ -118,12 +118,21 @@ def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:
         for part in parts
         if isinstance(part, LoadCapabilityCallPart)
     }
-    return next(
-        (
-            capability_id
-            for part in parts
-            if isinstance(part, LoadCapabilityReturnPart)
-            and (capability_id := requested.get(part.tool_call_id)) is not None
-        ),
-        None,
-    )
+    return [
+        capability_id
+        for part in parts
+        if isinstance(part, LoadCapabilityReturnPart)
+        and (capability_id := requested.get(part.tool_call_id)) is not None
+    ]
+
+
+def loaded_skill(messages: Sequence[ModelMessage]) -> str | None:
+    """最初に読み込みに成功したスキルの名前を返す（なければ None）.
+
+    Args:
+        messages: 実行の履歴（`AgentRunResult.all_messages()` など）
+
+    Returns:
+        スキル名（capability の id）
+    """
+    return next(iter(loaded_skills(messages)), None)

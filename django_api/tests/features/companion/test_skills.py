@@ -26,6 +26,7 @@ from features.companion.agent import COMPANION_AGENT, CompanionDeps
 from features.companion.skills import (
     build_skill_capabilities,
     loaded_skill,
+    loaded_skills,
     resolve_available_skills,
     skill_instructions,
 )
@@ -358,6 +359,31 @@ class TestLoadedSkill:
         ]
         assert len(loads) == 2
         assert loaded_skill(messages) == "good-night"
+
+
+@pytest.mark.unit
+class TestLoadedSkills:
+    """loaded_skills（読み込みに成功したスキルを、読み込んだ順にすべて返す）."""
+
+    def test_loaded_skills_with_two_successful_loads_returns_both_in_order(self):
+        """2 つ読み込んだら、読み込んだ順に両方を返す."""
+        messages = _history(
+            load_capability("good-night"), load_capability("good-morning"), "結論"
+        )
+
+        assert loaded_skills(messages) == ["good-night", "good-morning"]
+
+    def test_loaded_skills_without_load_returns_empty_list(self):
+        """どのスキルも読み込まなければ空."""
+        assert loaded_skills(_history("こんにちは")) == []
+
+    def test_loaded_skills_leaves_out_failed_load(self):
+        """不明な名前の読み込みは失敗なので入れない."""
+        messages = _history(
+            load_capability("good-evening"), load_capability("good-morning"), "結論"
+        )
+
+        assert loaded_skills(messages) == ["good-morning"]
 
 
 @pytest.mark.unit

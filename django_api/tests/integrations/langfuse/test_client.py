@@ -13,8 +13,7 @@ from integrations.langfuse.client import (
     fetch_skill,
     fetch_text_prompt,
     langfuse_session,
-    langfuse_skills,
-    record_skill_load,
+    langfuse_skill_usage,
 )
 from integrations.langfuse.exceptions import LangfusePromptError, LangfuseSkillError
 from tests.fixtures.langfuse import (
@@ -333,8 +332,8 @@ NIGHT = LangfuseSkill(
 
 
 @pytest.mark.unit
-class TestLangfuseSkills:
-    """langfuse_skills のテスト（実物を使うもの以外は Langfuse の属性の伝播を差し替える）."""
+class TestLangfuseSkillUsage:
+    """langfuse_skill_usage のテスト（実物を使うもの以外は Langfuse の属性の伝播を差し替える）."""
 
     @pytest.fixture
     def propagate_attributes(self):
@@ -342,13 +341,13 @@ class TestLangfuseSkills:
         with patch("langfuse.propagate_attributes") as mocked:
             yield mocked
 
-    def test_langfuse_skills_propagates_names_and_versions_only_while_body_runs(
+    def test_langfuse_skill_usage_propagates_names_and_versions_only_while_body_runs(
         self, propagate_attributes
     ):
         """使えるスキルの名前と版を伝えてから本処理を実行し、抜けるときに解除する."""
         context = propagate_attributes.return_value
 
-        with langfuse_skills([MORNING, NIGHT]):
+        with langfuse_skill_usage([MORNING, NIGHT]):
             propagate_attributes.assert_called_once_with(
                 skills_available=[
                     {"name": "good-morning", "version": 3},
@@ -360,64 +359,64 @@ class TestLangfuseSkills:
 
         context.__exit__.assert_called_once()
 
-    def test_langfuse_skills_without_skills_runs_body_without_propagation(
+    def test_langfuse_skill_usage_without_skills_runs_body_without_propagation(
         self, propagate_attributes
     ):
         """使えるスキルがなければ伝播を始めず、本処理だけを実行する（空の一覧は送らない）."""
         body = MagicMock()
 
-        with langfuse_skills([]):
+        with langfuse_skill_usage([]):
             body()
 
         body.assert_called_once_with()
         propagate_attributes.assert_not_called()
 
-    def test_langfuse_skills_when_propagation_cannot_start_warns_and_runs_body(
+    def test_langfuse_skill_usage_when_propagation_cannot_start_warns_and_runs_body(
         self, propagate_attributes, caplog
     ):
         """伝播を始められなくても warning を出すだけで本処理を実行する（解除もしない）."""
         propagate_attributes.return_value.__enter__.side_effect = RuntimeError("boom")
         body = MagicMock()
 
-        with langfuse_skills([MORNING]):
+        with langfuse_skill_usage([MORNING]):
             body()
 
         body.assert_called_once_with()
         propagate_attributes.return_value.__exit__.assert_not_called()
         assert _client_warnings(caplog) == ["Langfuse skills_available 設定失敗: boom"]
 
-    def test_langfuse_skills_when_release_fails_only_warns(
+    def test_langfuse_skill_usage_when_release_fails_only_warns(
         self, propagate_attributes, caplog
     ):
         """伝播を解除できなくても warning を出すだけで、例外にしない."""
         propagate_attributes.return_value.__exit__.side_effect = RuntimeError("boom")
         body = MagicMock()
 
-        with langfuse_skills([MORNING]):
+        with langfuse_skill_usage([MORNING]):
             body()
 
         body.assert_called_once_with()
         assert _client_warnings(caplog) == ["Langfuse skills_available 解除失敗: boom"]
 
-    def test_langfuse_skills_when_body_raises_releases_propagation_and_reraises(
+    def test_langfuse_skill_usage_when_body_raises_releases_propagation_and_reraises(
         self, propagate_attributes
     ):
         """本処理の例外はそのまま送出し、伝播は解除する."""
         with (
             pytest.raises(ValueError, match="本処理の失敗"),
-            langfuse_skills([MORNING]),
+            langfuse_skill_usage([MORNING]),
         ):
             raise ValueError("本処理の失敗")
 
         propagate_attributes.return_value.__exit__.assert_called_once()
 
-    def test_langfuse_skills_with_real_sdk_enters_and_releases_without_warning(
+    def test_langfuse_skill_usage_with_real_sdk_logs_no_warning_of_its_own(
         self, caplog
     ):
-        """実物の propagate_attributes でも、warning を出さずに入って抜けられる."""
+        """実物の propagate_attributes でも、このモジュールの warning を出さずに入って抜けられる."""
         body = MagicMock()
 
-        with langfuse_skills([MORNING, NIGHT]):
+        with langfuse_skill_usage([MORNING, NIGHT]):
             body()
 
         body.assert_called_once_with()
@@ -425,60 +424,69 @@ class TestLangfuseSkills:
 
 
 @pytest.mark.unit
-class TestRecordSkillLoad:
-    """record_skill_load のテスト（スキルの読み込みを Langfuse のツールの観測として記録する）."""
+class TestSkillUsageRecordLoad:
+    """langfuse_skill_usage が返す記録用のオブジェクトの record_load のテスト."""
 
-    @patch("langfuse.get_client")
-    def test_record_skill_load_records_finished_tool_observation_named_load_skill(
-        self, mock_get_client
+    def test_record_load_records_finished_tool_observation_named_load_skill(
+        self, fake_langfuse
     ):
-        """Langfuse が読み込みと数える名前（loadSkill）のツールの観測を、スキル名を入力にして作って閉じる.
+        """Langfuse が読み込みと数える名前（loadSkill）のツールの観測を、スキル名を入力にして作る.
 
         出力には名前と版だけを入れる（本文は生成の入力に入っているので、ここには入れない）。
         """
-        client = mock_get_client.return_value
+        with langfuse_skill_usage([MORNING, NIGHT]) as usage:
+            usage.record_load(MORNING)
 
-        record_skill_load(MORNING)
-
-        client.start_observation.assert_called_once_with(
-            name="loadSkill",
-            as_type="tool",
-            input={"name": "good-morning"},
-            output={"name": "good-morning", "version": 3},
-        )
-        client.start_observation.return_value.end.assert_called_once_with()
+        assert fake_langfuse.observations == [
+            {
+                "name": "loadSkill",
+                "as_type": "tool",
+                "input": {"name": "good-morning"},
+                "output": {"name": "good-morning", "version": 3},
+            }
+        ]
 
     @patch("langfuse.get_client")
-    def test_record_skill_load_when_langfuse_fails_only_warns(
-        self, mock_get_client, caplog
-    ):
+    def test_record_load_ends_observation_it_started(self, mock_get_client):
+        """作った観測は、その場で閉じる."""
+        with langfuse_skill_usage([MORNING]) as usage:
+            usage.record_load(MORNING)
+
+        observation = mock_get_client.return_value.start_observation.return_value
+        observation.end.assert_called_once_with()
+
+    @patch("langfuse.get_client")
+    def test_record_load_when_langfuse_fails_only_warns(self, mock_get_client, caplog):
         """記録に失敗しても warning を出すだけで、例外にしない."""
         mock_get_client.return_value.start_observation.side_effect = RuntimeError(
             "boom"
         )
 
-        record_skill_load(MORNING)
+        with langfuse_skill_usage([MORNING]) as usage:
+            usage.record_load(MORNING)
 
         assert _client_warnings(caplog) == [
             "Langfuse にスキルの読み込みを記録できませんでした: good-morning (boom)"
         ]
 
-    def test_record_skill_load_without_langfuse_installed_only_warns(
+    def test_record_load_without_langfuse_installed_only_warns(
         self, monkeypatch, caplog
     ):
         """langfuse を import できなくても warning を出すだけで、例外にしない."""
         monkeypatch.setitem(sys.modules, "langfuse", None)
 
-        record_skill_load(MORNING)
+        with langfuse_skill_usage([MORNING]) as usage:
+            usage.record_load(MORNING)
 
-        [message] = _client_warnings(caplog)
-        assert message.startswith(
-            "Langfuse にスキルの読み込みを記録できませんでした: good-morning"
-        )
+        assert [message.split(":")[0] for message in _client_warnings(caplog)] == [
+            "Langfuse skills_available 設定失敗",
+            "Langfuse にスキルの読み込みを記録できませんでした",
+        ]
 
-    def test_record_skill_load_with_real_sdk_records_without_warning(self, caplog):
-        """実物の SDK でも、warning を出さずに記録できる."""
-        record_skill_load(MORNING)
+    def test_record_load_with_real_sdk_logs_no_warning_of_its_own(self, caplog):
+        """実物の SDK でも、このモジュールの warning を出さずに記録できる."""
+        with langfuse_skill_usage([MORNING]) as usage:
+            usage.record_load(MORNING)
 
         assert _client_warnings(caplog) == []
 

@@ -16,7 +16,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from features.talk.chat_turn import commit_turn, prepare_turn
 from features.talk.llm_agents import TALK_CHAT_AGENT
 from features.talk.models import ChatMessage, ChatSession
-from features.talk.services import TalkService
+from features.talk.services import ChatPrompt, TalkService
 from tests.fixtures.llm import stream_of
 from tests.fixtures.sse import (
     SEPARATE_DELTAS,
@@ -35,7 +35,9 @@ pytestmark = pytest.mark.usefixtures("chat_turn_env")
 
 def _prepare_plan(session, edit_target=None):
     """プロンプトの準備を飛ばして実行計画を作る."""
-    with patch.object(TalkService, "prepare_chat_prompt", return_value="s"):
+    with patch.object(
+        TalkService, "prepare_chat_prompt", return_value=ChatPrompt(system_prompt="s")
+    ):
         return prepare_turn(session, "今の発話", edit_target=edit_target)
 
 

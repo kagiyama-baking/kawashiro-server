@@ -16,6 +16,7 @@ import pytest
 from tests.fixtures.trace_capture import (
     COMPANION_AUDIO,
     COMPANION_SESSION_ID,
+    TALK_AFTER_SKILLS_SESSION_ID,
     TALK_SCENE,
     TALK_SCENE_SESSION_ID,
 )
@@ -102,9 +103,9 @@ class TestTraceStructure:
         spans = captured["spans"]
         generations = [span for span in spans if span["name"].startswith("chat ")]
 
-        # Orchestrator 2 回 + Detective 1 回 + Talk 4 回（ストリーミング。うち 1 回はシーン付き）
+        # Orchestrator 2 回 + Detective 1 回 + Talk 5 回（ストリーミング。うち 1 回はシーン付き）
         # + Companion 3 回（自動選択 2 回 + スキルの指定 1 回）
-        assert len(generations) == 10
+        assert len(generations) == 11
         assert {span["scope"] for span in generations} == {"pydantic-ai"}
         assert {span["scope"] for span in spans} == {"pydantic-ai", "langfuse-sdk"}
 
@@ -450,10 +451,20 @@ class TestSkillUsageTrace:
             == (TALK_SCENE["version"])
         )
 
-    def test_talk_chat_without_scene_records_no_skill(self, captured):
-        """シーンのないチャットでは、スキルの一覧も読み込みも記録しない."""
+    @pytest.mark.parametrize(
+        "session_id",
+        [
+            pytest.param("trace-session", id="スキル付きの実行より前"),
+            pytest.param(TALK_AFTER_SKILLS_SESSION_ID, id="スキル付きの実行より後"),
+        ],
+    )
+    def test_talk_chat_without_scene_records_no_skill(self, captured, session_id):
+        """シーンのないチャットでは、スキルの一覧も読み込みも記録しない.
+
+        スキル付きの実行の後でも同じ（前の実行の一覧が、後の実行に残らない）。
+        """
         spans = captured["spans"]
-        (generation,) = _generations_of_session(spans, "trace-session")
+        (generation,) = _generations_of_session(spans, session_id)
         trace = _trace_of(_talk_span_of_generation(generation, spans), spans)
 
         assert [_available_skills(span) for span in trace] == [None] * len(trace)

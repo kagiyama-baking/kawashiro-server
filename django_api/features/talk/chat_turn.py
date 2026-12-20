@@ -291,10 +291,7 @@ class ChatTurnRunner:
         try:
             yield "start", {}
             stream = plan.service.stream_chat_reply(
-                plan.prompt.system_prompt,
-                plan.conversation,
-                session_id=str(plan.session.id),
-                scene=plan.prompt.scene,
+                plan.prompt, plan.conversation, session_id=str(plan.session.id)
             )
             try:
                 for text in map(_storable_text, stream):

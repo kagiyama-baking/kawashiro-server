@@ -50,11 +50,21 @@ def scene(langfuse_skills):
     return AgentSkillFactory(name=SCENE_NAME, label="staging")
 
 
-def _reply(messages: list[dict[str, str]] | None = None, **kwargs) -> list[str]:
+def _prompt(scene: LangfuseSkill | None = None) -> ChatPrompt:
+    """確定済みのプロンプト（シーンのスキルは、渡したときだけ持つ）."""
+    return ChatPrompt(system_prompt=SYSTEM_PROMPT, scene=scene)
+
+
+def _reply(
+    messages: list[dict[str, str]] | None = None,
+    *,
+    scene: LangfuseSkill | None = None,
+    **kwargs,
+) -> list[str]:
     """応答のストリームを最後まで読み、増分の並びを返す."""
     return list(
         TalkService().stream_chat_reply(
-            SYSTEM_PROMPT,
+            _prompt(scene),
             messages or [{"role": "user", "content": "hi"}],
             **kwargs,
         )
@@ -279,7 +289,7 @@ class TestStreamChatReply:
         body = LiteLLMStreamBody("途中", hang=True)
         fake = fake_litellm(body.response())
         stream = TalkService().stream_chat_reply(
-            SYSTEM_PROMPT, [{"role": "user", "content": "hi"}]
+            _prompt(), [{"role": "user", "content": "hi"}]
         )
 
         assert next(stream) == "途中"
@@ -295,75 +305,94 @@ class TestStreamChatReplySkillUsage:
 
     @pytest.fixture
     def usage(self):
-        """使えるスキルの伝播・読み込みの記録・スパンの更新を差し替える（順は `mock_calls` で見る）."""
-        recorder = MagicMock()
-        with (
-            patch("features.talk.services.langfuse_skills", recorder.available),
-            patch("features.talk.services.record_skill_load", recorder.load),
-            patch("features.talk.services.get_client") as get_client,
-        ):
-            get_client.return_value.update_current_span = recorder.span
-            yield recorder
+        """使えるスキルの伝播（`langfuse_skill_usage`）を差し替える."""
+        with patch("features.talk.services.langfuse_skill_usage") as mocked:
+            yield mocked
 
-    def test_stream_chat_reply_with_scene_records_scene_before_streaming(
-        self, chat_llm, usage
+    @pytest.fixture
+    def span(self):
+        """現在のスパン（talk/chat）の更新を差し替える."""
+        with patch("features.talk.services.get_client") as get_client:
+            yield get_client.return_value.update_current_span
+
+    def test_stream_chat_reply_with_scene_reports_scene_and_records_its_load(
+        self, chat_llm, usage, span
     ):
-        """シーンがあれば、使えるスキルとして伝えている間に、読み込みとメタデータを記録してから応答を流す."""
+        """シーンがあれば、使えるスキルとして伝え、読み込みとして記録する."""
         chat_llm.enqueue("OK")
 
         deltas = _reply(scene=SCENE)
 
         assert deltas == ["OK"]
-        usage.available.assert_called_once_with([SCENE])
-        usage.load.assert_called_once_with(SCENE)
-        usage.span.assert_called_once_with(
-            metadata={"skill": SCENE_NAME, "skill_version": 4}
-        )
-        assert [name for name, _, _ in usage.mock_calls] == [
-            "available",
-            "available().__enter__",
-            "load",
-            "span",
-            "available().__exit__",
-        ]
+        usage.assert_called_once_with([SCENE])
+        recorder = usage.return_value.__enter__.return_value
+        recorder.record_load.assert_called_once_with(SCENE)
+        usage.return_value.__exit__.assert_called_once()
 
-    def test_stream_chat_reply_without_scene_records_no_skill(self, chat_llm, usage):
+    def test_stream_chat_reply_with_scene_records_skill_and_version_as_metadata(
+        self, chat_llm, usage, span
+    ):
+        """シーンがあれば、talk/chat のスパンのメタデータにスキル名と版を残す."""
+        chat_llm.enqueue("OK")
+
+        _reply(scene=SCENE)
+
+        span.assert_called_once_with(metadata={"skill": SCENE_NAME, "skill_version": 4})
+
+    def test_stream_chat_reply_with_scene_records_before_first_delta(
+        self, chat_llm, usage, span
+    ):
+        """シーンの記録は、応答を流す前に済ませる（途中で止められても残る）."""
+        chat_llm.enqueue(stream_of("途中", hang=True))
+        stream = TalkService().stream_chat_reply(
+            _prompt(SCENE), [{"role": "user", "content": "hi"}]
+        )
+
+        assert next(stream) == "途中"
+
+        usage.return_value.__enter__.return_value.record_load.assert_called_once()
+        span.assert_called_once()
+        stream.close()
+
+    def test_stream_chat_reply_without_scene_records_no_skill(
+        self, chat_llm, usage, span
+    ):
         """シーンがなければ、使えるスキルは空で渡し、読み込みもメタデータも記録しない."""
         chat_llm.enqueue("OK")
 
         _reply()
 
-        usage.available.assert_called_once_with([])
-        usage.load.assert_not_called()
-        usage.span.assert_not_called()
+        usage.assert_called_once_with([])
+        usage.return_value.__enter__.return_value.record_load.assert_not_called()
+        span.assert_not_called()
 
-    def test_stream_chat_reply_when_recording_scene_fails_only_warns(
-        self, chat_llm, usage, caplog
+    def test_stream_chat_reply_when_recording_metadata_fails_only_warns(
+        self, chat_llm, usage, span, caplog
     ):
-        """シーンのメタデータを記録できなくても warning を出すだけで、応答は返す."""
+        """シーンのメタデータを記録できなくても、スキル名つきの warning を出すだけで応答は返す."""
         chat_llm.enqueue("OK")
-        usage.span.side_effect = RuntimeError("Langfuse に送れません")
+        span.side_effect = RuntimeError("Langfuse に送れません")
 
         with caplog.at_level(logging.WARNING, logger="features.talk.services"):
             deltas = _reply(scene=SCENE)
 
         assert deltas == ["OK"]
-        assert "Langfuse に送れません" in caplog.text
+        assert f"{SCENE_NAME} (Langfuse に送れません)" in caplog.text
 
     def test_stream_chat_reply_closed_midway_stops_reporting_skills(
-        self, chat_llm, usage
+        self, chat_llm, usage, span
     ):
         """途中で閉じても、使えるスキルの伝播を解除する."""
         chat_llm.enqueue(stream_of("途中", hang=True))
         stream = TalkService().stream_chat_reply(
-            SYSTEM_PROMPT, [{"role": "user", "content": "hi"}], scene=SCENE
+            _prompt(SCENE), [{"role": "user", "content": "hi"}]
         )
 
         next(stream)
-        usage.available.return_value.__exit__.assert_not_called()
+        usage.return_value.__exit__.assert_not_called()
         stream.close()
 
-        usage.available.return_value.__exit__.assert_called_once()
+        usage.return_value.__exit__.assert_called_once()
 
 
 @pytest.mark.django_db
@@ -386,7 +415,7 @@ class TestStreamChatReplyLangfuseSession:
 
         with patch("langfuse.propagate_attributes") as mock_propagate:
             stream = TalkService().stream_chat_reply(
-                SYSTEM_PROMPT,
+                _prompt(),
                 [{"role": "user", "content": "hi"}],
                 session_id="abc-123",
             )

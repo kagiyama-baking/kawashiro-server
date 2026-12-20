@@ -252,54 +252,63 @@ def langfuse_session(session_id: str | None) -> Iterator[None]:
         yield
 
 
+class SkillUsage:
+    """スキルの読み込みを Langfuse に記録するもの（`langfuse_skill_usage` が with 文で返す）.
+
+    読み込みの版は、Langfuse が観測に付いた使えるスキルの一覧から引く。一覧を伝えている
+    間（with 文の中）にしか記録できないよう、with 文が返すオブジェクトのメソッドにしている。
+    """
+
+    def record_load(self, skill: LangfuseSkill) -> None:
+        """スキルの本文をモデルに渡したことを、読み込みとして記録する.
+
+        現在のスパンの配下に、`loadSkill` という名前のツールの観測を 1 つ作って閉じる
+        （入力はスキル名、出力は名前と版。本文は生成の入力に入っているので、ここには
+        入れない）。記録に失敗しても warning ログを出すだけで、例外にしない。
+
+        Args:
+            skill: 本文をモデルに渡したスキル（Langfuse から取った版）
+        """
+        try:
+            from langfuse import get_client
+
+            get_client().start_observation(
+                name=_SKILL_LOAD_TOOL,
+                as_type="tool",
+                input={"name": skill.name},
+                output={"name": skill.name, "version": skill.version},
+            ).end()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Langfuse にスキルの読み込みを記録できませんでした: %s (%s)",
+                skill.name,
+                exc,
+            )
+
+
 @contextmanager
-def langfuse_skills(skills: Sequence[LangfuseSkill]) -> Iterator[None]:
-    """中で実行する処理の観測に、使えるスキル（名前と版）を伝える.
+def langfuse_skill_usage(available: Sequence[LangfuseSkill]) -> Iterator[SkillUsage]:
+    """中で実行する処理の観測に、使えるスキル（名前と版）を伝え、読み込みを記録できるようにする.
 
-    Langfuse の Skills の利用状況（スキルの版ごとの Available）に数えられるようにする
-    もの。Langfuse は、生成の観測に付いた一覧を数える。伝播は、入った時点の現在の
-    スパンと、中で始まるスパン（PydanticAI の生成のスパンを含む）に付く。スキルの
-    読み込み（Loaded）は、この中で `record_skill_load` を呼んで記録する。
+    Langfuse の Skills の利用状況（スキルの版ごとの Available / Loaded）に数えられるように
+    するもの。Langfuse は、生成の観測に付いた一覧を Available と数える。伝播は、入った
+    時点の現在のスパンと、中で始まるスパン（PydanticAI の生成のスパンを含む）に付く。
+    スキルの本文をモデルに渡したら、返ってきたオブジェクトの `record_load` で読み込み
+    （Loaded）を記録する。
 
-    `skills` が空なら何もしない（空の一覧は送らない）。伝播の開始・解除に失敗しても
+    `available` が空なら伝播は始めない（空の一覧は送らない）。伝播の開始・解除に失敗しても
     warning ログを出すだけで、本処理は続ける（本処理の例外はそのまま送出する）。
 
     Args:
-        skills: モデルが使えるスキル（Langfuse から取った版）
+        available: モデルが使えるスキル（Langfuse から取った版）
+
+    Yields:
+        読み込みを記録するオブジェクト
     """
-    available = [{"name": skill.name, "version": skill.version} for skill in skills]
-    attributes = {"skills_available": available} if available else {}
+    catalog = [{"name": skill.name, "version": skill.version} for skill in available]
+    attributes = {"skills_available": catalog} if catalog else {}
     with _propagating("skills_available", attributes):
-        yield
-
-
-def record_skill_load(skill: LangfuseSkill) -> None:
-    """スキルの本文をモデルに渡したことを、Langfuse に読み込みとして記録する.
-
-    現在のスパンの配下に、`loadSkill` という名前のツールの観測を 1 つ作って閉じる
-    （入力はスキル名、出力は名前と版。本文は生成の入力に入っているので、ここには
-    入れない）。Langfuse は、この観測に付いた使えるスキルの一覧から版を引くので、
-    `langfuse_skills` の中で呼ぶ。記録に失敗しても warning ログを出すだけで、例外に
-    しない。
-
-    Args:
-        skill: 本文をモデルに渡したスキル（Langfuse から取った版）
-    """
-    try:
-        from langfuse import get_client
-
-        get_client().start_observation(
-            name=_SKILL_LOAD_TOOL,
-            as_type="tool",
-            input={"name": skill.name},
-            output={"name": skill.name, "version": skill.version},
-        ).end()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "Langfuse にスキルの読み込みを記録できませんでした: %s (%s)",
-            skill.name,
-            exc,
-        )
+        yield SkillUsage()
 
 
 @contextmanager
